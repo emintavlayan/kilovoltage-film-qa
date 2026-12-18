@@ -103,6 +103,18 @@ let actionButton (label: string) primary disabled (message: string) action =
 let button label primary disabled action =
     actionButton label primary disabled "" action
 
+/// Requests explicit confirmation before modifying saved history.
+let confirmHistoryChange (message: string) action =
+    if Browser.Dom.window.confirm message then
+        action ()
+
+/// Clears a baseline assignment without deleting the measurement.
+let clearBaselineButton (m: Model) fieldId dispatch =
+    actionButton "Clear baseline" false m.Busy (feedback (BaselineClear fieldId) m) (fun () ->
+        confirmHistoryChange
+            "Clear this baseline designation? The measurement stays in History and affected comparisons are recalculated."
+            (fun () -> dispatch (ClearBaseline fieldId)))
+
 /// Renders a checkbox with explicit label.
 let checkbox (label: string) (value: bool) (change: bool -> unit) =
     Html.label [

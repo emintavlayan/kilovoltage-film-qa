@@ -293,7 +293,54 @@ let ``Historical workflow is atomic and baseline is date effective`` () =
         Assert.Equal(0.0, after.Comparison.Value.TGMaxDifference, 8)
         let _, retained, approved = reopened.GetDraft(later.Draft.Id).Value
         Assert.True(approved)
-        Assert.True((raw = retained)))
+        Assert.True((raw = retained))
+
+        // Revoking the only baseline leaves both the measurement and its TIFF untouched.
+        let cleared = Workflow.clearBaseline reopened refField.Field.Id |> unwrap
+        Assert.Equal(6, cleared.History.Length)
+        Assert.Empty(reopened.Baselines())
+        Assert.True(cleared.History |> Array.forall (fun e -> e.Comparison.IsNone))
+        Assert.True(reopened.GetDraft(reference.Draft.Id).IsSome)
+        Assert.True(Workflow.clearBaseline reopened refField.Field.Id |> Result.isError)
+
+        // Recreate two chronological references, then undo the newer one.
+        let priorField =
+            earlier.Fields |> Array.find (fun e -> e.Field.Applicator.DiameterMm = 20.0)
+
+        for field in [ priorField; refField ] do
+            Workflow.approve reopened {
+                FieldId = field.Field.Id
+                ApprovedBy = "reviewer"
+            }
+            |> unwrap
+            |> ignore
+
+        let reverted = Workflow.clearBaseline reopened refField.Field.Id |> unwrap
+
+        let laterResult =
+            reverted.History |> Array.find (fun e -> e.Field.Id = after.Field.Id)
+
+        Assert.Equal(priorField.Field.Id, laterResult.Comparison.Value.ReferenceId)
+
+        Assert.True(
+            (reverted.History |> Array.find (fun e -> e.Field.Id = refField.Field.Id))
+                .Baseline.IsNone
+        )
+
+        // Deleting an active baseline also removes its designation, while preserving sibling fields.
+        let deleted = Workflow.deleteField reopened priorField.Field.Id |> unwrap
+        Assert.Equal(5, deleted.History.Length)
+        Assert.Empty(reopened.Baselines())
+        Assert.True(deleted.History |> Array.forall (fun e -> e.Comparison.IsNone))
+        Assert.True(Workflow.deleteField reopened priorField.Field.Id |> Result.isError)
+
+        let reopenedAgain = Repository.Store db
+        let remaining = Workflow.getScan reopenedAgain earlier.Draft.Id |> unwrap
+        Assert.Single(remaining.Fields) |> ignore
+        Assert.Single(remaining.Draft.Selections) |> ignore
+        Assert.Equal(30.0, remaining.Fields[0].Field.Applicator.DiameterMm)
+        Assert.Equal(5, (Workflow.workspace reopenedAgain).History.Length)
+        Assert.Empty(reopenedAgain.Baselines()))
 
 /// Tests 8-bit legacy import and explicit missing-DPI recovery.
 [<Fact>]
@@ -405,7 +452,25 @@ let ``Dedicated reference TIFF applies to every field`` () =
             Assert.Equal(60000.0, field.Field.Acquisition.UnexposedRed, 8)
             Assert.StartsWith("Dedicated unirradiated TIFF", field.Field.Acquisition.ReferenceSource)
 
-        Assert.True((store.ReferenceBytes(draft.Id).Value = blankBytes)))
+        Assert.True((store.ReferenceBytes(draft.Id).Value = blankBytes))
+
+        // A field deletion retains both original TIFFs while any sibling still exists.
+        Workflow.deleteField store saved.Fields[0].Field.Id |> unwrap |> ignore
+        let remaining = Workflow.getScan store draft.Id |> unwrap
+        Assert.Single(remaining.Fields) |> ignore
+        Assert.Single(remaining.Draft.Selections) |> ignore
+        let _, retained, approved = store.GetDraft(draft.Id).Value
+        Assert.True(approved)
+        Assert.True((retained = File.ReadAllBytes filmPath))
+        Assert.True((store.ReferenceBytes(draft.Id).Value = blankBytes))
+
+        // The last field deletion removes the parent scan and dedicated reference.
+        let cleared = Workflow.deleteField store remaining.Fields[0].Field.Id |> unwrap
+        Assert.Empty(cleared.History)
+        Assert.True(store.GetDraft(draft.Id).IsNone)
+        Assert.True(store.ReferenceBytes(draft.Id).IsNone)
+        Assert.True(Workflow.getScan store draft.Id |> Result.isError)
+        Assert.Single(store.Machines()) |> ignore)
 
 /// Reproduces the 20 mm candidate previously claimed by the 30 mm applicator.
 [<Fact>]

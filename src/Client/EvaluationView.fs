@@ -44,6 +44,7 @@ let evaluationView m dispatch (detail: ScanDetail) =
                         for item in detail.Fields do
                             Html.button [
                                 prop.className (if item.Field.Id = f.Id then "selected" else "")
+                                prop.disabled m.Busy
                                 prop.onClick (fun _ -> dispatch (FieldSelected item.Field.Id))
                                 prop.text item.Field.Applicator.Name
                             ]
@@ -122,9 +123,20 @@ let evaluationView m dispatch (detail: ScanDetail) =
                 | None -> Html.p e.ComparisonNote
                 match e.Baseline with
                 | Some b ->
-                    Html.p [
+                    Html.div [
                         prop.className "baseline"
-                        prop.text ("Baseline approved by " + b.ApprovedBy + " on " + b.ApprovedUtc)
+                        prop.children [
+                            Html.div [
+                                prop.className "section-head"
+                                prop.children [
+                                    Html.span ("Baseline approved by " + b.ApprovedBy + " on " + b.ApprovedUtc)
+                                    if m.Saved then
+                                        clearBaselineButton m f.Id dispatch
+                                ]
+                            ]
+                            if m.Saved then
+                                validationSlot (feedback (BaselineClear f.Id) m)
+                        ]
                     ]
                 | None when m.Saved && f.Acquisition.AnodeCathodeAxis <> "Unknown" ->
                     Html.div [

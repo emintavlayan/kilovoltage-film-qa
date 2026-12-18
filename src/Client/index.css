@@ -19,3 +19,11 @@ header{padding-top:12px;padding-bottom:12px}.panel{padding:18px 22px;margin-top:
 .review-grid .actions{margin-bottom:2px}.review-grid .actions+.validation-slot{margin-top:0}
 .folder-picker input{border:1px solid #b8cbd7}
 .summary-invalid{color:#b42336;outline:1px solid #c43b4d;outline-offset:3px;border-radius:2px}
+
+/* Compact history actions with reserved local feedback. */
+.history-actions{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.history-actions button,.history-baseline button{padding:5px 9px;font-size:12px;white-space:nowrap}
+.history-baseline{display:flex;flex-direction:column;align-items:flex-start;gap:3px}
+.history-actions+.validation-slot,.history-baseline .validation-slot{width:100%;min-width:116px}
+.history-actions button:last-child{color:#a52c39}
+.history-baseline .history-actions button:last-child{color:#193e52}

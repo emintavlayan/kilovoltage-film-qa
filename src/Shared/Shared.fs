@@ -143,7 +143,7 @@ type FieldResult = {
     Format: FilmFormat
 }
 
-/// Represents an immutable approval event.
+/// Represents a current baseline designation.
 type Baseline = {
     FieldId: string
     ApprovedBy: string
@@ -242,4 +242,6 @@ type IQaApi = {
     discard: string -> Async<Result<unit, string>>
     getScan: string -> Async<Result<ScanDetail, string>>
     approveBaseline: BaselineRequest -> Async<Result<Workspace, string>>
+    clearBaseline: string -> Async<Result<Workspace, string>>
+    deleteField: string -> Async<Result<Workspace, string>>
 }

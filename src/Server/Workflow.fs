@@ -625,3 +625,15 @@ let approve (store: Store) (request: BaselineRequest) = result {
 
     return workspace store
 }
+
+/// Revokes a baseline and resolves the remaining date-effective comparisons.
+let clearBaseline (store: Store) fieldId = result {
+    do! Result.requireTrue "Baseline no longer exists." (store.ClearBaseline fieldId)
+    return workspace store
+}
+
+/// Deletes a saved measurement and resolves comparisons without deleted references.
+let deleteField (store: Store) fieldId = result {
+    do! store.DeleteField fieldId
+    return workspace store
+}

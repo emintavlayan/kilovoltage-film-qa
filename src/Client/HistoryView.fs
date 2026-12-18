@@ -106,9 +106,22 @@ let historyView m dispatch =
                                             Html.td (fmt f.LR.DiameterMm + " / " + fmt f.TG.DiameterMm + " mm")
                                             Html.td (
                                                 match e.Baseline, e.Comparison with
-                                                | Some _, _ -> "Baseline"
-                                                | None, Some c -> c.ReferenceDate
-                                                | _ -> "—"
+                                                | Some _, _ ->
+                                                    Html.div [
+                                                        prop.className "history-baseline"
+                                                        prop.children [
+                                                            Html.div [
+                                                                prop.className "history-actions"
+                                                                prop.children [
+                                                                    Html.span "Baseline"
+                                                                    clearBaselineButton m f.Id dispatch
+                                                                ]
+                                                            ]
+                                                            validationSlot (feedback (BaselineClear f.Id) m)
+                                                        ]
+                                                    ]
+                                                | None, Some c -> Html.span c.ReferenceDate
+                                                | _ -> Html.span "—"
                                             )
                                             Html.td (
                                                 match e.Comparison with
@@ -117,11 +130,55 @@ let historyView m dispatch =
                                             )
                                             Html.td [
                                                 prop.children [
-                                                    let message =
-                                                        if m.ActiveField = f.Id then feedback HistoryOpen m else ""
+                                                    let openError = feedback (HistoryOpen f.Id) m
+                                                    let deleteError = feedback (HistoryDelete f.Id) m
 
-                                                    actionButton "Open" false m.Busy message (fun () ->
-                                                        dispatch (OpenScan(f.ScanId, f.Id)))
+                                                    Html.div [
+                                                        prop.className "history-actions"
+                                                        prop.children [
+                                                            actionButton "Open" false m.Busy openError (fun () ->
+                                                                dispatch (OpenScan(f.ScanId, f.Id)))
+                                                            actionButton "Delete" false m.Busy deleteError (fun () ->
+                                                                let lastField =
+                                                                    m.Workspace.History
+                                                                    |> Array.filter (fun row ->
+                                                                        row.Field.ScanId = f.ScanId)
+                                                                    |> Array.length
+                                                                    |> (=) 1
+
+                                                                let identity =
+                                                                    String.concat " · " [
+                                                                        f.Acquisition.MeasurementDate
+                                                                        f.MachineName
+                                                                        f.BeamLabel
+                                                                        f.Applicator.Name
+                                                                    ]
+
+                                                                let consequence =
+                                                                    if lastField then
+                                                                        "The saved TIFF and any dedicated reference TIFF will also be deleted."
+                                                                    else
+                                                                        "Other fields from this TIFF will be retained."
+
+                                                                let baseline =
+                                                                    if e.Baseline.IsSome then
+                                                                        " Its baseline designation will also be cleared."
+                                                                    else
+                                                                        ""
+
+                                                                confirmHistoryChange
+                                                                    ("Permanently delete "
+                                                                     + identity
+                                                                     + "? "
+                                                                     + consequence
+                                                                     + baseline)
+                                                                    (fun () -> dispatch (DeleteField f.Id)))
+                                                        ]
+                                                    ]
+
+                                                    validationSlot (
+                                                        if deleteError <> "" then deleteError else openError
+                                                    )
                                                 ]
                                             ]
                                         ]
@@ -129,7 +186,6 @@ let historyView m dispatch =
                             ]
                         ]
                     ]
-                validationSlot (feedback HistoryOpen m)
             ]
         ]
         if m.Saved then

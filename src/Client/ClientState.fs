@@ -65,7 +65,9 @@ type FeedbackTarget =
     | Profiles
     | SaveMeasurement
     | DiscardMeasurement
-    | HistoryOpen
+    | HistoryOpen of string
+    | HistoryDelete of string
+    | BaselineClear of string
     | BaselineApprover
 
 type Model = {
@@ -131,6 +133,9 @@ type Msg =
     | ApproverChanged of string
     | ApproveBaseline
     | BaselineApproved of Result<Workspace, string>
+    | ClearBaseline of string
+    | DeleteField of string
+    | HistoryChanged of Result<Workspace, string>
     | Failed of string
 
 let api = Api.makeProxy<IQaApi> ()
@@ -561,6 +566,51 @@ let nextFile (m: Model) =
                 Busy = true
         },
         call api.load () Loaded
+
+/// Refreshes comparisons and removes any deleted fields from an open saved evaluation.
+let refreshHistory (workspace: Workspace) (m: Model) =
+    let review =
+        if not m.Saved then
+            m.Review
+        else
+            m.Review
+            |> Option.bind (fun r ->
+                let fields =
+                    workspace.History |> Array.filter (fun e -> e.Field.ScanId = r.Draft.Id)
+
+                if Array.isEmpty fields then
+                    None
+                else
+                    let draft = {
+                        r.Draft with
+                            Selections =
+                                r.Draft.Selections
+                                |> Array.filter (fun selection ->
+                                    fields |> Array.exists (fun e -> e.Field.Applicator.Id = selection.ApplicatorId))
+                    }
+
+                    Some { Draft = draft; Fields = fields })
+
+    let activeField =
+        match review with
+        | Some r when r.Fields |> Array.exists (fun e -> e.Field.Id = m.ActiveField) -> m.ActiveField
+        | Some r ->
+            r.Fields
+            |> Array.tryHead
+            |> Option.map (fun e -> e.Field.Id)
+            |> Option.defaultValue ""
+        | None -> ""
+
+    {
+        m with
+            Workspace = workspace
+            Review = review
+            ActiveField = activeField
+            Saved = m.Saved && review.IsSome
+            Busy = false
+            Errors = Map.empty
+            Approver = ""
+    }
 
 /// Updates the Elmish state and performs effects only at the API boundary.
 let update msg m =
@@ -1041,10 +1091,11 @@ let update msg m =
         Cmd.none
     | OpenScan(scan, field) ->
         {
-            working HistoryOpen m with
+            working (HistoryOpen field) m with
                 ActiveField = field
                 Page = History
-                Saved = true
+                Review = None
+                Saved = false
         },
         call api.getScan scan ScanOpened
     | ScanOpened(Error e) -> failure m e
@@ -1056,7 +1107,14 @@ let update msg m =
                 Saved = true
         },
         Cmd.none
-    | FieldSelected id -> { m with ActiveField = id }, Cmd.none
+    | FieldSelected id ->
+        {
+            m with
+                ActiveField = id
+                Approver = ""
+                Errors = Map.remove BaselineApprover m.Errors
+        },
+        Cmd.none
     | ApproverChanged name ->
         {
             m with
@@ -1078,24 +1136,12 @@ let update msg m =
                 BaselineApproved
         else
             failureAt BaselineApprover m "Save the measurement first."
-    | BaselineApproved(Error e) -> failure m e
-    | BaselineApproved(Ok workspace) ->
-        let review =
-            m.Review
-            |> Option.map (fun r -> {
-                r with
-                    Fields = workspace.History |> Array.filter (fun e -> e.Field.ScanId = r.Draft.Id)
-            })
-
-        {
-            m with
-                Workspace = workspace
-                Review = review
-                Busy = false
-                Errors = Map.empty
-                Approver = ""
-        },
-        Cmd.none
+    | BaselineApproved(Error e)
+    | HistoryChanged(Error e) -> failure m e
+    | BaselineApproved(Ok workspace)
+    | HistoryChanged(Ok workspace) -> refreshHistory workspace m, Cmd.none
+    | ClearBaseline id -> working (BaselineClear id) m, call api.clearBaseline id HistoryChanged
+    | DeleteField id -> working (HistoryDelete id) m, call api.deleteField id HistoryChanged
 
 /// Finds a registered machine by identifier.
 let findMachine m id =

@@ -6,6 +6,7 @@ open System.Text.Json
 open System.Text.Json.Serialization
 open Microsoft.Data.Sqlite
 open Shared
+open FsToolkit.ErrorHandling
 
 let private options =
     let settings = JsonSerializerOptions()
@@ -50,8 +51,8 @@ type Store(database: string) =
         cmd
 
     /// Reads a sequence of typed JSON records.
-    let query decoder conn sql parameters =
-        use cmd = command conn None sql parameters
+    let query decoder conn tx sql parameters =
+        use cmd = command conn tx sql parameters
         use reader = cmd.ExecuteReader()
 
         [|
@@ -85,7 +86,7 @@ type Store(database: string) =
     member _.Machines() =
         lock gate (fun () ->
             use conn = connect ()
-            query decode<Machine> conn "SELECT payload FROM machines ORDER BY rowid" [])
+            query decode<Machine> conn None "SELECT payload FROM machines ORDER BY rowid" [])
 
     /// Creates or extends a machine without changing existing beam identifiers.
     member _.PutMachine(machine: Machine) =
@@ -178,10 +179,10 @@ type Store(database: string) =
         lock gate (fun () ->
             use conn = connect ()
 
-            query decode<Draft> conn "SELECT draft FROM scans WHERE id=$id AND approved=1" [ "$id", box id ]
+            query decode<Draft> conn None "SELECT draft FROM scans WHERE id=$id AND approved=1" [ "$id", box id ]
             |> Array.tryHead)
 
-    /// Deletes an unapproved scan; approved raw data are immutable.
+    /// Deletes an unapproved scan without affecting measurement history.
     member _.Discard(id: string) =
         lock gate (fun () ->
             use conn = connect ()
@@ -213,17 +214,17 @@ type Store(database: string) =
                 tx.Commit()
                 Ok())
 
-    /// Returns immutable approved field results.
+    /// Returns the saved field results.
     member _.Fields() =
         lock gate (fun () ->
             use conn = connect ()
-            query decode<FieldResult> conn "SELECT payload FROM fields ORDER BY rowid" [])
+            query decode<FieldResult> conn None "SELECT payload FROM fields ORDER BY rowid" [])
 
-    /// Returns baseline designation events.
+    /// Returns the current baseline designations.
     member _.Baselines() =
         lock gate (fun () ->
             use conn = connect ()
-            query decode<Baseline> conn "SELECT payload FROM baselines ORDER BY rowid" [])
+            query decode<Baseline> conn None "SELECT payload FROM baselines ORDER BY rowid" [])
 
     /// Records a baseline approval without altering the measured result.
     member _.Approve(baseline: Baseline) =
@@ -234,3 +235,66 @@ type Store(database: string) =
                 "$id", box baseline.FieldId
                 "$p", box (encode baseline)
             ] = 1)
+
+    /// Clears a baseline designation without changing its measured result.
+    member _.ClearBaseline(fieldId: string) =
+        lock gate (fun () ->
+            use conn = connect ()
+            execute conn None "DELETE FROM baselines WHERE field_id=$id" [ "$id", box fieldId ] = 1)
+
+    /// Deletes one approved field, its designation and the scan only when no fields remain.
+    member _.DeleteField(fieldId: string) =
+        lock gate (fun () -> result {
+            use conn = connect ()
+            use tx = conn.BeginTransaction()
+            let fieldParameter = [ "$id", box fieldId ]
+
+            let! field =
+                query
+                    decode<FieldResult>
+                    conn
+                    (Some tx)
+                    "SELECT fields.payload FROM fields JOIN scans ON scans.id=fields.scan_id WHERE fields.id=$id AND scans.approved=1"
+                    fieldParameter
+                |> Array.tryHead
+                |> Result.requireSome "Measurement not found."
+
+            let scanParameter = [ "$scan", box field.ScanId ]
+
+            execute conn (Some tx) "DELETE FROM baselines WHERE field_id=$id" fieldParameter
+            |> ignore
+
+            execute conn (Some tx) "DELETE FROM fields WHERE id=$id" fieldParameter
+            |> ignore
+
+            let remaining =
+                query decode<FieldResult> conn (Some tx) "SELECT payload FROM fields WHERE scan_id=$scan" scanParameter
+
+            if Array.isEmpty remaining then
+                // The reference TIFF is removed by the existing foreign-key cascade.
+                execute conn (Some tx) "DELETE FROM scans WHERE id=$scan" scanParameter
+                |> ignore
+            else
+                let! draft =
+                    query decode<Draft> conn (Some tx) "SELECT draft FROM scans WHERE id=$scan" scanParameter
+                    |> Array.tryHead
+                    |> Result.requireSome "Scan not found."
+
+                let revised = {
+                    draft with
+                        Selections =
+                            draft.Selections
+                            |> Array.filter (fun selection ->
+                                remaining |> Array.exists (fun f -> f.Applicator.Id = selection.ApplicatorId))
+                }
+
+                execute
+                    conn
+                    (Some tx)
+                    "UPDATE scans SET draft=$p WHERE id=$scan"
+                    (("$p", box (encode revised)) :: scanParameter)
+                |> ignore
+
+            tx.Commit()
+            return ()
+        })

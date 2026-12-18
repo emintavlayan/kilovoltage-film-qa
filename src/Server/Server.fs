@@ -54,6 +54,8 @@ let qaApi _ : IQaApi = {
                     Error "Only pending drafts can be discarded.")
     getScan = fun id -> safely (fun () -> Workflow.getScan store id)
     approveBaseline = fun request -> safely (fun () -> Workflow.approve store request)
+    clearBaseline = fun id -> safely (fun () -> Workflow.clearBaseline store id)
+    deleteField = fun id -> safely (fun () -> Workflow.deleteField store id)
 }
 
 let webApp = Api.make qaApi

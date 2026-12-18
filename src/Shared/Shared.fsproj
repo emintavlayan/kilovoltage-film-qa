@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Shared.fs" />
+    <Compile Include="HistoricalNaming.fs" />
     <Compile Include="Policy.fs" />
   </ItemGroup>
 </Project>

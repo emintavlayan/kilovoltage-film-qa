@@ -82,8 +82,8 @@ let writeTiff path (image: Image) =
     tif.SetField(TiffTag.PLANARCONFIG, PlanarConfig.CONTIG) |> ignore
     tif.SetField(TiffTag.ORIENTATION, Orientation.TOPLEFT) |> ignore
     tif.SetField(TiffTag.RESOLUTIONUNIT, ResUnit.INCH) |> ignore
-    tif.SetField(TiffTag.XRESOLUTION, 254.0) |> ignore
-    tif.SetField(TiffTag.YRESOLUTION, 254.0) |> ignore
+    tif.SetField(TiffTag.XRESOLUTION, image.Format.EffectiveDpiX) |> ignore
+    tif.SetField(TiffTag.YRESOLUTION, image.Format.EffectiveDpiY) |> ignore
     tif.SetField(TiffTag.ROWSPERSTRIP, 32) |> ignore
     tif.SetField(TiffTag.COMPRESSION, Compression.LZW) |> ignore
 
@@ -368,7 +368,8 @@ let ``Dedicated reference TIFF applies to every field`` () =
             }
             |> unwrap
 
-        Assert.Empty draft.Selections
+        Assert.Equal(2, draft.Selections.Length)
+        Assert.Equal(0.0, draft.Acquisition.UnexposedRed)
         let blankBytes = File.ReadAllBytes referencePath
 
         let imported =
@@ -405,3 +406,185 @@ let ``Dedicated reference TIFF applies to every field`` () =
             Assert.StartsWith("Dedicated unirradiated TIFF", field.Field.Acquisition.ReferenceSource)
 
         Assert.True((store.ReferenceBytes(draft.Id).Value = blankBytes)))
+
+/// Reproduces the 20 mm candidate previously claimed by the 30 mm applicator.
+[<Fact>]
+let ``Closest nominal size wins for one detected circle`` () =
+    let apps = [|
+        for d in [ 20; 30; 40; 60 ] ->
+            {
+                Id = string d
+                Name = string d
+                DiameterMm = float d
+            }
+    |]
+
+    let candidate = {
+        X = 100.0
+        Y = 90.0
+        DiameterMm = 21.0
+        Circularity = 0.99
+        FitResidualMm = 0.1
+    }
+
+    let selections = Detection.propose apps [| candidate |]
+    Assert.Single selections |> ignore
+    Assert.Equal("20", selections[0].ApplicatorId)
+
+/// Verifies configuration seeding is idempotent and preserves previously registered identities.
+[<Fact>]
+let ``Machine file seeds all sixteen commissioned combinations without replacing identifiers`` () =
+    withDirectory (fun dir ->
+        let store = Repository.Store(Path.Combine(dir, "qa.sqlite"))
+
+        let old =
+            Workflow.register store {
+                Name = "XSrathl100"
+                Kvp = 50
+                Filter = "F2"
+                DiametersMm = [| 20.0 |]
+            }
+            |> unwrap
+
+        let config = Path.Combine(AppContext.BaseDirectory, "machines.json")
+        MachineConfiguration.seed store config
+        MachineConfiguration.seed store config
+        let machine = Assert.Single(store.Machines())
+        Assert.Equal(old.Id, machine.Id)
+        Assert.Equal(old.Beams[0].Id, machine.Beams[0].Id)
+        Assert.Equal(old.Beams[0].Applicators[0].Id, machine.Beams[0].Applicators[0].Id)
+        Assert.Equal<int array>([| 50; 80; 95; 100 |], machine.Beams |> Array.map (fun b -> b.Kvp))
+        Assert.Equal(16, machine.Beams |> Array.sumBy (fun b -> b.Applicators.Length)))
+
+/// Checks all filenames in the historical folder resolve to the corresponding configured beam.
+[<Fact>]
+let ``Historical names map to energy in kVp and diameter in mm`` () =
+    for energy in [ 50; 80; 95; 100 ] do
+        for diameter in [ 2; 3; 4; 6 ] do
+            let name = sprintf "%dkV_%dcm016.tif" energy diameter
+            Assert.Equal(Some(energy, float diameter * 10.0), HistoricalNaming.tryMeasurement name)
+
+    Assert.True(HistoricalNaming.isBlank "empty017.tif")
+    Assert.False(HistoricalNaming.isTiff "README.txt")
+    Assert.Equal(None, HistoricalNaming.tryMeasurement "energy.tif")
+
+/// Allows a cropped outer margin only when every required field crossing remains measurable.
+[<Fact>]
+let ``Short outer profile margin retains valid field measurements`` () =
+    let image = synthetic ()
+
+    let cropped = {
+        image with
+            Red =
+                image.Red
+                |> Array.mapi (fun i v -> if i % image.Width < 115 then 65535us else v)
+    }
+
+    let app = {
+        Id = "20"
+        Name = "20 mm"
+        DiameterMm = 20.0
+    }
+
+    let center = {
+        ApplicatorId = "20"
+        X = 240.0
+        Y = 280.0
+    }
+
+    let _, lr, _ = Analysis.analyze cropped acquisition center app |> unwrap
+    Assert.InRange(lr.DiameterMm, 19.8, 20.2)
+    let _, original, _ = Analysis.analyze image acquisition center app |> unwrap
+    Assert.True(lr.Profile.Length < original.Profile.Length)
+    Assert.Equal(Some 0.0, Analysis.difference 20.0 lr.Profile original.Profile)
+
+/// Checks a common blank ROI on separate named films of different energy and nominal diameter.
+[<Fact>]
+let ``Separate historical films use one shared unirradiated region`` () =
+    withDirectory (fun dir ->
+        let store = Repository.Store(Path.Combine(dir, "qa.sqlite"))
+        MachineConfiguration.seed store (Path.Combine(AppContext.BaseDirectory, "machines.json"))
+        let machine = Assert.Single(store.Machines())
+        let source = synthetic ()
+
+        let blank = {
+            source with
+                Red = Array.create source.Red.Length 60000us
+                Format = {
+                    source.Format with
+                        EffectiveDpiX = 150.0
+                        EffectiveDpiY = 150.0
+                }
+        }
+
+        let blankPath = Path.Combine(dir, "empty017.tif")
+        writeTiff blankPath blank
+        let referenceBytes = File.ReadAllBytes blankPath
+
+        for energy, diameter in [ (50, 20.0); (100, 30.0) ] do
+            let name = sprintf "%dkV_%dcm016.tif" energy (int diameter / 10)
+            let beam, app = HistoricalNaming.resolve machine name |> unwrap
+
+            let image = {
+                source with
+                    Red =
+                        Array.init source.Red.Length (fun i ->
+                            let x, y = float (i % source.Width), float (i / source.Width)
+                            let dose = fieldSignal x y 450.0 280.0 diameter
+                            uint16 (Math.Round(60000.0 / Math.Pow(10.0, 0.2 * dose))))
+            }
+
+            let path = Path.Combine(dir, name)
+            writeTiff path image
+
+            let draft =
+                Workflow.importFilm store {
+                    FileName = name
+                    Base64 = Convert.ToBase64String(File.ReadAllBytes path)
+                    Acquisition = {
+                        acquisition with
+                            MachineId = machine.Id
+                            BeamId = beam.Id
+                            UnexposedRed = 0.0
+                    }
+                }
+                |> unwrap
+
+            let detected = Assert.Single(draft.Selections)
+            Assert.Equal(app.Id, detected.ApplicatorId)
+            Assert.InRange(detected.X, 449.0, 451.0)
+
+            Workflow.uploadReference store {
+                DraftId = draft.Id
+                FileName = "empty017.tif"
+                Base64 = Convert.ToBase64String referenceBytes
+            }
+            |> unwrap
+            |> ignore
+
+            let prepared =
+                Workflow.setReference store {
+                    DraftId = draft.Id
+                    Dedicated = true
+                    X = 100.0
+                    Y = 100.0
+                }
+                |> unwrap
+
+            Assert.Equal(60000.0, prepared.Acquisition.UnexposedRed, 8)
+
+            let saved =
+                Workflow.save store {
+                    DraftId = draft.Id
+                    Selections = prepared.Selections
+                }
+                |> unwrap
+
+            let field = Assert.Single(saved.Fields).Field
+            Assert.Equal(app.Id, field.Applicator.Id)
+            Assert.Equal(energy, field.BeamKvp)
+            Assert.Equal(Some(100.0, 100.0), field.Acquisition.ReferenceRegion)
+            Assert.Contains("Reference DPI differs from measurement DPI", field.Format.LegacyReasons)
+            Assert.True(store.ReferenceBytes(draft.Id).Value = referenceBytes)
+
+        Assert.Equal(2, store.Fields().Length))

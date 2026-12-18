@@ -63,6 +63,7 @@ let candidates (image: Image) (acquisition: Acquisition) =
                 diameter >= 8.0
                 && shape >= 0.55
                 && occupancy >= 0.45
+                && occupancy <= 0.93
                 && minX > 0
                 && minY > 0
                 && maxX < width - 1
@@ -104,20 +105,82 @@ let candidates (image: Image) (acquisition: Acquisition) =
     |> Seq.truncate 40
     |> Seq.toArray
 
-/// Proposes one unique candidate per applicator by approximate threshold diameter.
+/// Matches the closest physical diameter first, without reusing a candidate or applicator.
 let propose (applicators: Applicator array) (candidates: Candidate array) =
-    let mutable available = candidates |> Array.toList
+    let mutable assigned = Set.empty
+    let mutable used = Set.empty
 
-    applicators
-    |> Array.sortByDescending (fun a -> a.DiameterMm)
-    |> Array.choose (fun a ->
-        match available |> List.sortBy (fun c -> abs (c.DiameterMm - a.DiameterMm)) with
-        | candidate :: _ when abs (candidate.DiameterMm - a.DiameterMm) <= 0.35 * a.DiameterMm ->
-            available <- available |> List.filter ((<>) candidate)
+    [|
+        for app in applicators do
+            for index, candidate in Array.indexed candidates do
+                let error = abs (candidate.DiameterMm - app.DiameterMm)
+
+                if error <= 0.35 * app.DiameterMm then
+                    yield error, index, app, candidate
+    |]
+    |> Array.sortBy (fun (error, _, _, candidate) -> error, candidate.FitResidualMm)
+    |> Array.choose (fun (_, index, app, candidate) ->
+        if Set.contains app.Id assigned || Set.contains index used then
+            None
+        else
+            assigned <- Set.add app.Id assigned
+            used <- Set.add index used
 
             Some {
-                ApplicatorId = a.Id
+                ApplicatorId = app.Id
                 X = candidate.X
                 Y = candidate.Y
-            }
-        | _ -> None)
+            })
+
+/// Finds geometry-only candidates before a dosimetric reference has been selected.
+let geometricCandidates (image: Image) (acq: Acquisition) (apps: Applicator array) =
+    // Sample the central image, excluding hard saturation; several percentiles accommodate film margins.
+    let step = max 1 (int (sqrt (float image.Red.Length / 20000.0)))
+
+    let values =
+        [|
+            for y in image.Height / 10 .. step .. image.Height * 9 / 10 do
+                for x in image.Width / 10 .. step .. image.Width * 9 / 10 do
+                    let v = image.Red[y * image.Width + x]
+
+                    if v > 0us && v < 65535us then
+                        yield float v
+        |]
+        |> Array.sort
+
+    if values.Length = 0 then
+        [||]
+    else
+        let referenceLevels =
+            [| 0.5; 0.65; 0.8; 0.9 |]
+            |> Array.map (fun q -> values[int (q * float (values.Length - 1))])
+            |> Array.distinct
+
+        let candidates =
+            [|
+                for level in referenceLevels do
+                    yield! candidates image { acq with UnexposedRed = level }
+            |]
+            |> Array.filter (fun c ->
+                c.Circularity >= 0.8
+                && c.FitResidualMm <= 0.055 * c.DiameterMm
+                && apps
+                   |> Array.exists (fun a -> abs (c.DiameterMm - a.DiameterMm) <= 0.35 * a.DiameterMm))
+            |> Array.sortBy (fun c ->
+                (apps |> Array.map (fun a -> abs (c.DiameterMm - a.DiameterMm)) |> Array.min)
+                + 2.0 * c.FitResidualMm)
+        // Different thresholds can describe the same physical exposure; retain only the best fit.
+        candidates
+        |> Array.fold
+            (fun (selected: Candidate list) c ->
+                let overlaps =
+                    selected
+                    |> List.exists (fun a ->
+                        let dx = (a.X - c.X) * image.MmPerPixelX
+                        let dy = (a.Y - c.Y) * image.MmPerPixelY
+                        sqrt (dx * dx + dy * dy) < 0.3 * min a.DiameterMm c.DiameterMm)
+
+                if overlaps then selected else c :: selected)
+            []
+        |> List.rev
+        |> List.toArray

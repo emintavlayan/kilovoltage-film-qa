@@ -25,7 +25,7 @@ let view m dispatch =
                         Html.div [ prop.className "brand-mark"; prop.text "kV" ]
                         Html.div [
                             Html.h1 "Kilovoltage Therapy Film QA"
-                            Html.p "Film profiles · circular applicators · longitudinal QA"
+
                         ]
                     ]
                 ]
@@ -46,27 +46,11 @@ let view m dispatch =
                 ]
             ]
             Html.main [
-                Html.div [
-                    prop.className "workspace-head"
-                    prop.children [
-                        Html.span [ prop.className "eyebrow"; prop.text "LOCAL MEDICAL PHYSICS WORKSPACE" ]
-                        Html.span [
-                            prop.className "muted"
-                            prop.text (
-                                $"{m.Workspace.Machines.Length} machines · {m.Workspace.History.Length} approved fields"
-                            )
-                        ]
-                    ]
-                ]
-                Html.div [
-                    prop.className "notice"
-                    prop.text "Validation required before clinical use. Screening is not a clinical pass."
-                ]
-                if m.Busy then
-                    Html.div [ prop.className "loading"; prop.text "Processing…" ]
                 if m.Error <> "" then
                     Html.div [ prop.className "error"; prop.text m.Error ]
-                if m.Notice <> "" then
+                elif m.Busy && m.Draft.IsNone then
+                    Html.div [ prop.className "loading"; prop.text "Processing…" ]
+                elif m.Notice <> "" && m.Page = History then
                     Html.div [ prop.className "notice"; prop.text m.Notice ]
                 match m.Page with
                 | Import ->

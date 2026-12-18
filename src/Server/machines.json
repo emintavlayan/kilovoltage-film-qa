@@ -1,0 +1,117 @@
+[
+  {
+    "Id": "xsrathl100",
+    "Name": "XSrathl100",
+    "Verified": true,
+    "Beams": [
+      {
+        "Id": "xsrathl100-50-f2",
+        "Kvp": 50,
+        "Filter": "F2",
+        "Applicators": [
+          {
+            "Id": "xsrathl100-50-f2-20mm",
+            "Name": "20 mm",
+            "DiameterMm": 20
+          },
+          {
+            "Id": "xsrathl100-50-f2-30mm",
+            "Name": "30 mm",
+            "DiameterMm": 30
+          },
+          {
+            "Id": "xsrathl100-50-f2-40mm",
+            "Name": "40 mm",
+            "DiameterMm": 40
+          },
+          {
+            "Id": "xsrathl100-50-f2-60mm",
+            "Name": "60 mm",
+            "DiameterMm": 60
+          }
+        ]
+      },
+      {
+        "Id": "xsrathl100-80-f3",
+        "Kvp": 80,
+        "Filter": "F3",
+        "Applicators": [
+          {
+            "Id": "xsrathl100-80-f3-20mm",
+            "Name": "20 mm",
+            "DiameterMm": 20
+          },
+          {
+            "Id": "xsrathl100-80-f3-30mm",
+            "Name": "30 mm",
+            "DiameterMm": 30
+          },
+          {
+            "Id": "xsrathl100-80-f3-40mm",
+            "Name": "40 mm",
+            "DiameterMm": 40
+          },
+          {
+            "Id": "xsrathl100-80-f3-60mm",
+            "Name": "60 mm",
+            "DiameterMm": 60
+          }
+        ]
+      },
+      {
+        "Id": "xsrathl100-95-f4",
+        "Kvp": 95,
+        "Filter": "F4",
+        "Applicators": [
+          {
+            "Id": "xsrathl100-95-f4-20mm",
+            "Name": "20 mm",
+            "DiameterMm": 20
+          },
+          {
+            "Id": "xsrathl100-95-f4-30mm",
+            "Name": "30 mm",
+            "DiameterMm": 30
+          },
+          {
+            "Id": "xsrathl100-95-f4-40mm",
+            "Name": "40 mm",
+            "DiameterMm": 40
+          },
+          {
+            "Id": "xsrathl100-95-f4-60mm",
+            "Name": "60 mm",
+            "DiameterMm": 60
+          }
+        ]
+      },
+      {
+        "Id": "xsrathl100-100-f5",
+        "Kvp": 100,
+        "Filter": "F5",
+        "Applicators": [
+          {
+            "Id": "xsrathl100-100-f5-20mm",
+            "Name": "20 mm",
+            "DiameterMm": 20
+          },
+          {
+            "Id": "xsrathl100-100-f5-30mm",
+            "Name": "30 mm",
+            "DiameterMm": 30
+          },
+          {
+            "Id": "xsrathl100-100-f5-40mm",
+            "Name": "40 mm",
+            "DiameterMm": 40
+          },
+          {
+            "Id": "xsrathl100-100-f5-60mm",
+            "Name": "60 mm",
+            "DiameterMm": 60
+          }
+        ]
+      }
+    ]
+  }
+]

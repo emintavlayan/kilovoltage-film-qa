@@ -70,6 +70,14 @@ let metrics diameter (profile: ProfilePoint array) : Result<AxisMetrics, string>
              && Array.forall (fun p -> Double.IsFinite p.Percent) profile)
 
     let middle = profile.Length / 2
+
+    do!
+        Result.requireTrue
+            "Profile does not cover the full central 80% region."
+            (profile[0].PositionMm <= -diameter * Policy.centralFraction / 2.0 + 1e-8
+             && profile[profile.Length - 1].PositionMm
+                >= diameter * Policy.centralFraction / 2.0 - 1e-8)
+
     let left = profile[..middle] |> Array.rev
     let right = profile[middle..]
 
@@ -161,11 +169,20 @@ let profile (image: Image) (acq: Acquisition) (field: FieldSelection) diameter h
     result {
         do!
             Result.requireTrue
-                "Invalid center response or out-of-range/saturated samples; check calibration, reference, center and image margins."
-                (center > 0.0 && Array.forall (snd >> Double.IsFinite) values)
+                "Invalid center response. Check the center, reference and calibration."
+                (Double.IsFinite center && center > 0.0)
+
+        // Old scans may end just beyond the field rather than at the full requested profile length.
+        // Keep only contiguous finite samples on both sides; metrics still require every edge crossing.
+        let mutable extent = 0
+
+        while extent < count
+              && Double.IsFinite(snd values[count - extent - 1])
+              && Double.IsFinite(snd values[count + extent + 1]) do
+            extent <- extent + 1
 
         let points =
-            values
+            values[count - extent .. count + extent]
             |> Array.map (fun (pos, v) -> {
                 PositionMm = pos
                 Percent = 100.0 * v / center
@@ -194,13 +211,19 @@ let analyze image (acq: Acquisition) (selection: FieldSelection) (applicator: Ap
 
 /// Computes the maximum absolute difference in central normalized profile values.
 let difference diameter (current: ProfilePoint array) (reference: ProfilePoint array) =
+    let central points =
+        points
+        |> Array.filter (fun p -> abs p.PositionMm <= Policy.centralFraction * diameter / 2.0 + 1e-8)
+
+    let current, reference = central current, central reference
+
     if
-        current.Length <> reference.Length
+        current.Length = 0
+        || current.Length <> reference.Length
         || Array.exists2 (fun a b -> abs (a.PositionMm - b.PositionMm) > 1e-8) current reference
     then
         None
     else
-        Array.zip current reference
-        |> Array.filter (fun (a, _) -> abs a.PositionMm <= 0.4 * diameter + 1e-8)
-        |> Array.map (fun (a, b) -> abs (a.Percent - b.Percent))
-        |> fun a -> if a.Length = 0 then None else Some(Array.max a)
+        Array.map2 (fun a b -> abs (a.Percent - b.Percent)) current reference
+        |> Array.max
+        |> Some

@@ -49,13 +49,18 @@ type Model = {
     Catalog: CatalogForm
     File: obj option
     FileName: string
+    PendingFiles: (obj * string) array
+    BatchTotal: int
+    BatchDone: int
+    BlankFile: (obj * string) option
+    BlankRegion: (float * float) option
+    ManualCenters: bool
     Draft: Draft option
     Selections: FieldSelection array
     ActiveApplicator: string
     ReferenceMode: bool
     Review: ScanDetail option
     Saved: bool
-    Confirmed: bool
     HistoryMachine: string
     HistoryBeam: string
     HistoryApplicator: string
@@ -70,18 +75,20 @@ type Msg =
     | CatalogChanged of CatalogForm
     | Register
     | Registered of Result<Machine, string>
-    | SelectedFile of obj * string
+    | SelectedFiles of (obj * string) array
+    | CancelQueue
+    | SkipFile
     | Upload
     | Imported of Result<Draft, string>
     | SelectApplicator of string
     | ReferenceMode of bool
     | SetReference of bool * float * float
     | UploadReference of obj * string
+    | ReferenceUploaded of (obj * string) * Result<Draft, string>
     | Assign of FieldSelection
     | Remove of string
     | ReviewFields
     | Reviewed of Result<ScanDetail, string>
-    | Confirm of bool
     | Save
     | SavedScan of Result<ScanDetail, string>
     | Discard
@@ -105,6 +112,10 @@ let today () : string = jsNative
 [<Emit("$0.target.files && $0.target.files[0]")>]
 let firstFile (e: Browser.Types.Event) : obj = jsNative
 
+/// Reads all selected browser files, including a historical folder selection.
+[<Emit("Array.from($0.target.files || [])")>]
+let selectedFiles (e: Browser.Types.Event) : obj array = jsNative
+
 /// Gets the original browser file name.
 [<Emit("$0.name")>]
 let fileName (file: obj) : string = jsNative
@@ -114,7 +125,7 @@ let fileName (file: obj) : string = jsNative
 let readFile (file: obj) : JS.Promise<string> = jsNative
 
 /// Translates a preview click to its original image pixel coordinates.
-[<Emit("(()=>{const r=$0.currentTarget.getBoundingClientRect();return [($0.clientX-r.left)/r.width*$1,($0.clientY-r.top)/r.height*$2];})()")>]
+[<Emit("(()=>{const r=$0.currentTarget.querySelector('svg').getBoundingClientRect();return [($0.clientX-r.left)/r.width*$1,($0.clientY-r.top)/r.height*$2];})()")>]
 let clickPoint (e: Browser.Types.MouseEvent) (width: int) (height: int) : float array = jsNative
 
 /// Downloads a UTF-8 CSV without contacting an external service.
@@ -251,13 +262,19 @@ let init () =
         }
         File = None
         FileName = ""
+        PendingFiles = [||]
+        BatchTotal = 0
+        BatchDone = 0
+        BlankFile = None
+        BlankRegion = None
+        ManualCenters = false
         Draft = None
         Selections = [||]
         ActiveApplicator = ""
         ReferenceMode = false
         Review = None
         Saved = false
-        Confirmed = false
+
         HistoryMachine = ""
         HistoryBeam = ""
         HistoryApplicator = ""
@@ -291,6 +308,95 @@ let defaultForm (workspace: Workspace) (form: ImportForm) =
                 BeamId = m.Beams[0].Id
           }
 
+/// Resolves historical file identity from the selected machine.
+let historicalIdentity (workspace: Workspace) machineId name =
+    match workspace.Machines |> Array.tryFind (fun m -> m.Id = machineId) with
+    | None -> Error "Select a machine."
+    | Some machine -> HistoricalNaming.resolve machine name
+
+/// Uses a named historical film's energy instead of the selected single-scan beam.
+let acquisitionForFile (m: Model) (acq: Acquisition) name =
+    if HistoricalNaming.tryMeasurement name |> Option.isSome then
+        historicalIdentity m.Workspace acq.MachineId name
+        |> Result.map (fun (beam, _) -> { acq with BeamId = beam.Id })
+    else
+        Ok acq
+
+/// Attaches the one batch reference and reuses the already selected reference region.
+let attachBlank (m: Model) (draft: Draft) = async {
+    match m.BlankFile with
+    | None -> return Ok draft
+    | Some(file, name) ->
+        let! bytes = readFile file |> Async.AwaitPromise
+
+        let! attached =
+            api.uploadReference {
+                DraftId = draft.Id
+                FileName = name
+                Base64 = bytes
+            }
+
+        match attached with
+        | Error e -> return Ok { draft with Warnings = [| e |] }
+        | Ok revised ->
+            match m.BlankRegion with
+            | None -> return Ok revised
+            | Some(x, y) ->
+                let! measured =
+                    api.setReference {
+                        DraftId = draft.Id
+                        X = x
+                        Y = y
+                        Dedicated = true
+                    }
+
+                match measured with
+                | Ok d -> return Ok d
+                | Error e -> return Ok { revised with Warnings = [| e |] }
+}
+
+/// Starts analysis automatically whenever a reference and at least one center exist.
+let autoReview (m: Model) =
+    match m.Draft with
+    | Some d when d.Acquisition.UnexposedRed > 0.0 && m.Selections.Length > 0 -> m, Cmd.ofMsg ReviewFields
+    | _ -> m, Cmd.none
+
+/// Moves to the next individually named TIFF after saving or skipping the current scan.
+let nextFile (m: Model) =
+    match Array.tryHead m.PendingFiles with
+    | Some(file, name) ->
+        {
+            m with
+                File = Some file
+                FileName = name
+                PendingFiles = m.PendingFiles[1..]
+                BatchDone = m.BatchDone + 1
+                Draft = None
+                Review = None
+                Selections = [||]
+                ManualCenters = false
+                Busy = false
+                Error = ""
+                Notice = ""
+                Saved = false
+                ReferenceMode = false
+                Page = Import
+        },
+        Cmd.ofMsg Upload
+    | None ->
+        {
+            m with
+                PendingFiles = [||]
+                BatchTotal = 0
+                BatchDone = 0
+                BlankFile = None
+                BlankRegion = None
+                File = None
+                FileName = ""
+                Busy = true
+        },
+        call api.load () Loaded
+
 /// Updates the Elmish state and performs effects only at the API boundary.
 let update msg m =
     match msg with
@@ -306,9 +412,13 @@ let update msg m =
                     Notice = ""
                     Review = None
                     Saved = false
-                    Confirmed = false
-            },
-            Cmd.none
+
+            }
+            |> fun revised ->
+                if page = Import && revised.Draft.IsSome then
+                    autoReview revised
+                else
+                    revised, Cmd.none
     | Loaded(Ok w) ->
         {
             m with
@@ -372,52 +482,136 @@ let update msg m =
                 }
         },
         Cmd.none
-    | SelectedFile(file, name) ->
+    | SelectedFiles files ->
+        let tiffs = files |> Array.filter (fun (_, name) -> HistoricalNaming.isTiff name)
+        let blanks = tiffs |> Array.filter (fun (_, name) -> HistoricalNaming.isBlank name)
+
+        let measurements =
+            tiffs
+            |> Array.filter (fun (_, name) -> not (HistoricalNaming.isBlank name))
+            |> Array.sortBy (fun (_, name) -> HistoricalNaming.tryMeasurement name |> Option.defaultValue (0, 0.0))
+
+        match measurements |> Array.tryHead with
+        | None -> failure m "Select at least one measurement TIFF."
+        | Some _ when blanks.Length > 1 -> failure m "Select only one unirradiated TIFF for the import."
+        | Some(file, name) ->
+            {
+                m with
+                    File = Some file
+                    FileName = name
+                    PendingFiles = measurements[1..]
+                    BatchTotal = measurements.Length
+                    BatchDone = 0
+                    BlankFile = Array.tryHead blanks
+                    BlankRegion = None
+                    ManualCenters = false
+                    Error = ""
+                    Notice = ""
+            },
+            Cmd.none
+    | SkipFile when m.Draft.IsNone && not m.Busy -> nextFile m
+    | SkipFile -> m, Cmd.none
+    | CancelQueue ->
         {
             m with
-                File = Some file
-                FileName = name
+                File = None
+                FileName = ""
+                PendingFiles = [||]
+                BatchTotal = 0
+                BatchDone = 0
+                BlankFile = None
+                BlankRegion = None
                 Error = ""
+                Notice = ""
         },
-        Cmd.none
+        call api.load () Loaded
     | Upload ->
         match m.File, acquisition m.Form with
         | None, _ -> failure m "Select a TIFF file."
         | _, Error e -> failure m e
         | Some file, Ok acq ->
-            let upload () = async {
-                let! bytes = readFile file |> Async.AwaitPromise
+            let names = Array.append [| m.FileName |] (m.PendingFiles |> Array.map snd)
 
-                return!
-                    api.importFilm {
-                        FileName = m.FileName
-                        Base64 = bytes
-                        Acquisition = acq
-                    }
-            }
+            let invalid =
+                if m.BatchTotal > 1 then
+                    names
+                    |> Array.tryPick (fun name ->
+                        match historicalIdentity m.Workspace acq.MachineId name with
+                        | Ok _ -> None
+                        | Error e -> Some e)
+                else
+                    None
 
-            working m, call upload () Imported
+            match invalid, acquisitionForFile m acq m.FileName with
+            | Some e, _
+            | _, Error e -> failure m e
+            | None, Ok acq ->
+                let upload () = async {
+                    let! bytes = readFile file |> Async.AwaitPromise
+
+                    let! imported =
+                        api.importFilm {
+                            FileName = m.FileName
+                            Base64 = bytes
+                            Acquisition = acq
+                        }
+
+                    match imported with
+                    | Error e -> return Error e
+                    | Ok draft -> return! attachBlank m draft
+                }
+
+                working m, call upload () Imported
     | Imported(Error e) -> failure m e
     | Imported(Ok draft) ->
+        let sameDraft = m.Draft |> Option.exists (fun d -> d.Id = draft.Id)
+
+        let selections =
+            if sameDraft && m.ManualCenters then
+                m.Selections
+            else
+                draft.Selections
+
         let active =
-            draft.Selections
-            |> Array.tryHead
-            |> Option.map (fun s -> s.ApplicatorId)
-            |> Option.defaultValue ""
+            if sameDraft && m.ManualCenters && m.ActiveApplicator <> "" then
+                m.ActiveApplicator
+            else
+                match selections |> Array.tryHead with
+                | Some s -> s.ApplicatorId
+                | None ->
+                    match historicalIdentity m.Workspace draft.Acquisition.MachineId draft.FileName with
+                    | Ok(_, app) -> app.Id
+                    | Error _ ->
+                        m.Workspace.Machines
+                        |> Array.tryFind (fun machine -> machine.Id = draft.Acquisition.MachineId)
+                        |> Option.bind (fun machine ->
+                            machine.Beams |> Array.tryFind (fun beam -> beam.Id = draft.Acquisition.BeamId))
+                        |> Option.bind (fun beam -> Array.tryHead beam.Applicators)
+                        |> Option.map (fun app -> app.Id)
+                        |> Option.defaultValue ""
+
+        let region =
+            if draft.Acquisition.ReferenceSource.StartsWith("Dedicated unirradiated TIFF") then
+                draft.Acquisition.ReferenceRegion
+            else
+                m.BlankRegion
 
         {
             m with
                 Draft = Some draft
-                Selections = draft.Selections
+                Selections = selections
                 ActiveApplicator = active
-                ReferenceMode = (draft.Acquisition.UnexposedRed = 0.0 && draft.ReferenceFilm.IsNone)
+                ReferenceMode = false
                 File = None
                 Busy = false
                 Review = None
                 Saved = false
-                Confirmed = false
-        },
-        Cmd.none
+                BlankRegion = region
+                ManualCenters = sameDraft && m.ManualCenters
+                Error = ""
+                Notice = ""
+        }
+        |> autoReview
     | SelectApplicator id ->
         {
             m with
@@ -429,9 +623,10 @@ let update msg m =
         {
             m with
                 ReferenceMode = enabled
-                Confirmed = false
+
         },
         Cmd.none
+    | SetReference _ when m.Busy -> m, Cmd.none
     | SetReference(dedicated, x, y) ->
         match m.Draft with
         | Some d ->
@@ -461,30 +656,51 @@ let update msg m =
                     }
             }
 
-            working m, call upload () Imported
+            working m, call upload () (fun outcome -> ReferenceUploaded((file, name), outcome))
+    | ReferenceUploaded(_, Error e) -> failure m e
+    | ReferenceUploaded(file, Ok draft) ->
+        {
+            m with
+                BlankFile = Some file
+                BlankRegion = None
+                Busy = false
+        },
+        Cmd.ofMsg (Imported(Ok draft))
     | Assign _ when m.Busy -> m, Cmd.none
     | Assign selection ->
+        let single =
+            m.Draft
+            |> Option.exists (fun d -> HistoricalNaming.tryMeasurement d.FileName |> Option.isSome)
+
         let selections =
-            Array.append (m.Selections |> Array.filter (fun f -> f.ApplicatorId <> selection.ApplicatorId)) [|
-                selection
-            |]
+            Array.append
+                (m.Selections
+                 |> Array.filter (fun f ->
+                     not single
+                     && f.ApplicatorId <> selection.ApplicatorId
+                     && (abs (f.X - selection.X) > 2.0 || abs (f.Y - selection.Y) > 2.0)))
+                [| selection |]
 
         {
             m with
                 Selections = selections
+                ManualCenters = true
                 Review = None
-                Confirmed = false
                 ActiveApplicator = selection.ApplicatorId
-        },
-        Cmd.none
+                Error = ""
+                ReferenceMode = false
+        }
+        |> autoReview
     | Remove id ->
         {
             m with
                 Selections = m.Selections |> Array.filter (fun f -> f.ApplicatorId <> id)
+                ManualCenters = true
                 Review = None
-                Confirmed = false
+                Error = ""
         },
         Cmd.none
+    | ReviewFields when m.Busy -> m, Cmd.none
     | ReviewFields ->
         match m.Draft with
         | Some draft ->
@@ -505,13 +721,12 @@ let update msg m =
                 ActiveField = detail.Fields[0].Field.Id
                 Saved = false
                 Busy = false
-                Confirmed = false
+
         },
         Cmd.none
-    | Confirm value -> { m with Confirmed = value }, Cmd.none
     | Save ->
         match m.Draft, m.Review with
-        | Some draft, Some _ when m.Confirmed ->
+        | Some draft, Some _ ->
             working m,
             call
                 api.save
@@ -530,11 +745,9 @@ let update msg m =
                 Saved = true
                 Page = History
                 ActiveField = detail.Fields[0].Field.Id
-                Confirmed = false
-                Notice = "Approved scan saved."
-                FileName = ""
-        },
-        call api.load () Loaded
+                Notice = "Measurement saved."
+        }
+        |> nextFile
     | Discard ->
         match m.Draft with
         | Some d -> working m, call api.discard d.Id Discarded
@@ -548,10 +761,10 @@ let update msg m =
                 Review = None
                 Selections = [||]
                 Saved = false
-                FileName = ""
-                Confirmed = false
-        },
-        Cmd.none
+                Notice = ""
+                ManualCenters = false
+        }
+        |> nextFile
     | HistoryFilter(machine, beam, app) ->
         {
             m with

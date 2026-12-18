@@ -141,7 +141,7 @@ let filmView
 
     let overlays =
         [|
-            if editable || fields.Length > 0 then
+            if (editable || fields.Length > 0) && not referenceMode then
                 for c in draft.Candidates do
                     yield
                         ellipse
@@ -153,7 +153,10 @@ let filmView
                             true
             match draft.Acquisition.ReferenceRegion with
             | Some(x, y) when draft.Acquisition.ReferenceSource = "Unexposed region in measurement TIFF" ->
-                yield ellipse x y (1.0 / draft.MmPerPixelX) (1.0 / draft.MmPerPixelY) "#f5ff7e" false
+                let rx, ry = 1.0 / draft.MmPerPixelX, 1.0 / draft.MmPerPixelY
+
+                yield
+                    $"<rect x='{svgNum (x - rx)}' y='{svgNum (y - ry)}' width='{svgNum (2.0 * rx)}' height='{svgNum (2.0 * ry)}' stroke='#f5ff7e' stroke-width='2' vector-effect='non-scaling-stroke' fill='none'/>"
             | _ -> ()
             for selection in selections do
                 match apps |> Array.tryFind (fun a -> a.Id = selection.ApplicatorId) with
@@ -169,8 +172,10 @@ let filmView
                             "#e1fbff"
 
                     yield ellipse selection.X selection.Y rx ry color false
-                    yield ellipse selection.X selection.Y (0.8 * rx) (0.8 * ry) color true
-                    yield lines selection.X selection.Y (rx * 1.44) (ry * 1.44)
+
+                    if active = selection.ApplicatorId && not referenceMode then
+                        yield ellipse selection.X selection.Y (0.8 * rx) (0.8 * ry) color true
+                        yield lines selection.X selection.Y rx ry
             for e in fields do
                 let f = e.Field
 
@@ -209,10 +214,12 @@ let filmView
 
 /// Draws a central profile with threshold guides, region shading and optional baseline.
 let profileChart (label: string) nominal (profile: ProfilePoint array) (reference: ProfilePoint array option) =
-    let xmin, xmax = profile[0].PositionMm, profile[profile.Length - 1].PositionMm
+    let all = Array.append profile (reference |> Option.defaultValue [||])
+    let xmin = all |> Array.minBy (fun p -> p.PositionMm) |> (fun p -> p.PositionMm)
+    let xmax = all |> Array.maxBy (fun p -> p.PositionMm) |> (fun p -> p.PositionMm)
 
     let ymax =
-        max 115.0 (profile |> Array.map (fun p -> p.Percent) |> Array.max |> (fun n -> n * 1.05))
+        max 115.0 (all |> Array.map (fun p -> p.Percent) |> Array.max |> (fun n -> n * 1.05))
 
     let xp x =
         48.0 + (x - xmin) / (xmax - xmin) * 490.0

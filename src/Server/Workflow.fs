@@ -170,32 +170,28 @@ let private decode dpiOverride (raw: byte array) =
         if File.Exists path then
             File.Delete path
 
-/// Detects circular candidates only after an unexposed-film reference is established.
-let private detect (image: FilmImage.Image) (beam: Beam) (acq: Acquisition) =
+/// Restricts individually named historical TIFFs to their nominal applicator.
+let private expectedApplicators fileName (beam: Beam) =
+    match HistoricalNaming.tryMeasurement fileName with
+    | Some(kvp, diameter) when beam.Kvp = kvp ->
+        beam.Applicators
+        |> Array.filter (fun a -> abs (a.DiameterMm - diameter) < 0.001)
+    | _ -> beam.Applicators
+
+/// Proposes field geometry independently of whether a measured reference is available.
+let private detect (image: FilmImage.Image) (beam: Beam) (acq: Acquisition) fileName =
+    let apps = expectedApplicators fileName beam
+
     let candidates =
-        if acq.UnexposedRed > 0.0 then
+        if apps.Length = 0 then
+            [||]
+        elif acq.UnexposedRed > 0.0 then
             Detection.candidates image acq
         else
-            [||]
+            Detection.geometricCandidates image acq apps
 
-    let selections = Detection.propose beam.Applicators candidates
-
-    let warnings = [|
-        if acq.UnexposedRed = 0.0 then
-            yield "Select a verified unexposed region of film, not the scanner background."
-        elif selections.Length <> beam.Applicators.Length then
-            yield "Not all commissioned applicators were matched; edit or assign centers manually."
-        if acq.UnexposedRed > 0.0 && candidates.Length <> beam.Applicators.Length then
-            yield "Candidate count differs from commissioned applicator count."
-        if acq.Calibration.Length = 0 then
-            yield "No dose calibration: relative netOD screening only."
-        if acq.AnodeCathodeAxis = "Unknown" then
-            yield "Principal axes require physical orientation confirmation."
-        if abs (image.MmPerPixelX - image.MmPerPixelY) > 0.001 then
-            yield "Anisotropic TIFF resolution: independent pixel scales applied."
-    |]
-
-    candidates, selections, warnings
+    let selections = Detection.propose apps candidates
+    candidates, selections, [||]
 
 /// Imports an original scan and proposes matches; it creates no approved results.
 let importFilm (store: Store) (request: ImportRequest) = result {
@@ -229,7 +225,7 @@ let importFilm (store: Store) (request: ImportRequest) = result {
                      "Not selected")
     }
 
-    let candidates, selections, warnings = detect image beam acquisition
+    let candidates, selections, warnings = detect image beam acquisition fileName
 
     let draft = {
         Id = newId ()
@@ -270,11 +266,9 @@ let uploadReference (store: Store) (request: ReferenceUpload) = result {
 
     do!
         Result.requireTrue
-            "Reference must use the same channel depth, channel count and physical DPI as the measurement scan."
+            "Reference and measurement TIFFs must use the same bit depth and channel count."
             (image.Format.BitsPerChannel = draft.Format.BitsPerChannel
-             && image.Format.ChannelCount = draft.Format.ChannelCount
-             && abs (image.Format.EffectiveDpiX / draft.Format.EffectiveDpiX - 1.0) <= 0.01
-             && abs (image.Format.EffectiveDpiY / draft.Format.EffectiveDpiY - 1.0) <= 0.01)
+             && image.Format.ChannelCount = draft.Format.ChannelCount)
 
     let reference = {
         FileName = fileName
@@ -296,9 +290,7 @@ let uploadReference (store: Store) (request: ReferenceUpload) = result {
         draft with
             Acquisition = acq
             ReferenceFilm = Some reference
-            Candidates = [||]
-            Selections = [||]
-            Warnings = [| "Select the unirradiated region on the dedicated reference film." |]
+            Warnings = [||]
     }
 
     do! Result.requireTrue "Draft no longer pending." (store.PutReferenceFilm(revised, raw))
@@ -341,6 +333,8 @@ let setReference (store: Store) (request: ReferenceRequest) = result {
             "Reference ROI must lie completely inside the image."
             (x1 >= 0 && y1 >= 0 && x2 < image.Width && y2 < image.Height)
 
+    do! Result.requireTrue "Reference ROI is smaller than one pixel. Choose a different center." (x1 <= x2 && y1 <= y2)
+
     let values = [|
         for y in y1..y2 do
             for x in x1..x2 do
@@ -375,7 +369,7 @@ let setReference (store: Store) (request: ReferenceRequest) = result {
     }
 
     let! measurement = decode draft.Acquisition.DpiOverride raw
-    let candidates, selections, warnings = detect measurement beam acq
+    let candidates, selections, warnings = detect measurement beam acq draft.FileName
 
     let revised = {
         draft with
@@ -478,6 +472,26 @@ let private analyzeReview (store: Store) (request: ReviewRequest) = result {
 
     let! image = decode draft.Acquisition.DpiOverride raw
     let fields = ResizeArray<FieldResult>()
+    // Retain original measurement metadata and annotate any legacy dedicated reference.
+    let format =
+        match draft.ReferenceFilm with
+        | Some reference when draft.Acquisition.ReferenceSource.StartsWith("Dedicated unirradiated TIFF") ->
+            let reasons = [|
+                yield!
+                    reference.Format.LegacyReasons
+                    |> Array.map (fun reason -> "Reference: " + reason)
+                if
+                    abs (reference.Format.EffectiveDpiX / image.Format.EffectiveDpiX - 1.0) > 0.01
+                    || abs (reference.Format.EffectiveDpiY / image.Format.EffectiveDpiY - 1.0) > 0.01
+                then
+                    yield "Reference DPI differs from measurement DPI"
+            |]
+
+            {
+                image.Format with
+                    LegacyReasons = Array.append image.Format.LegacyReasons reasons
+            }
+        | _ -> image.Format
 
     for selection in request.Selections do
         let! app =
@@ -523,7 +537,7 @@ let private analyzeReview (store: Store) (request: ReviewRequest) = result {
             ImportedUtc = DateTime.UtcNow.ToString("O")
             MppgAnnualProfile = Policy.isAnnualProfile machine beam app
             VerifiedMachine = machine.Verified
-            Format = image.Format
+            Format = format
         }
 
     return

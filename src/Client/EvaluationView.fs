@@ -49,20 +49,31 @@ let evaluationView m dispatch (detail: ScanDetail) =
                             ]
                     ]
                 ]
-                if f.Format.LegacyReasons.Length > 0 then
-                    Html.div [
-                        prop.className "warning"
-                        prop.text (
-                            "LEGACY / NON-STANDARD ACQUISITION — "
-                            + String.concat "; " f.Format.LegacyReasons
-                            + ". Screening/comparison only."
+                Html.div [
+                    prop.className "file-meta"
+                    prop.children [
+                        Html.span (
+                            if f.DoseCalibrated then
+                                "Relative dose"
+                            else
+                                "Relative netOD"
                         )
+                        Html.span (
+                            sprintf
+                                "%d-bit × %d · %.0f × %.0f DPI"
+                                f.Format.BitsPerChannel
+                                f.Format.ChannelCount
+                                f.Format.EffectiveDpiX
+                                f.Format.EffectiveDpiY
+                        )
+                        if f.Format.LegacyReasons.Length > 0 then
+                            Html.span [
+                                prop.className "pill legacy"
+                                prop.title (String.concat "; " f.Format.LegacyReasons)
+                                prop.text "Legacy"
+                            ]
                     ]
-                if not f.DoseCalibrated then
-                    Html.div [
-                        prop.className "warning"
-                        prop.text "Uncalibrated relative netOD only. Dose-based criteria are not assessed."
-                    ]
+                ]
                 Html.p [
                     prop.className "muted"
                     prop.text (

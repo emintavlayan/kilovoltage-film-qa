@@ -15,6 +15,9 @@ let private dataLocation =
 
 let private store = Repository.Store(Path.Combine(dataLocation, "qa.sqlite"))
 
+// Seed the version-controlled catalog; preserve locally registered IDs and historical links.
+do MachineConfiguration.seed store (Path.Combine(AppContext.BaseDirectory, "machines.json"))
+
 /// Serializes storage mutations within the process and returns errors to the client.
 let private gate = obj ()
 

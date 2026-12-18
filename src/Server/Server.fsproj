@@ -10,10 +10,12 @@
     <Compile Include="Detection.fs" />
     <Compile Include="Analysis.fs" />
     <Compile Include="Repository.fs" />
+    <Compile Include="MachineConfiguration.fs" />
     <Compile Include="Workflow.fs" />
     <Compile Include="Server.fs" />
   </ItemGroup>
   <ItemGroup>
+    <Content Update="machines.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="..\Shared\Shared.fsproj" />
   </ItemGroup>
   <ItemGroup>

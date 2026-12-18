@@ -1,0 +1,146 @@
+module EvaluationView
+
+open System
+open Shared
+open Feliz
+open ClientState
+open ViewComponents
+
+/// Renders a saved or provisional scan evaluation.
+let evaluationView m dispatch (detail: ScanDetail) =
+    match
+        detail.Fields
+        |> Array.tryFind (fun e -> e.Field.Id = m.ActiveField)
+        |> Option.orElse (Array.tryHead detail.Fields)
+    with
+    | None -> Html.none
+    | Some e ->
+        let f = e.Field
+        let referenceLR = e.Comparison |> Option.map (fun c -> c.ReferenceLR)
+        let referenceTG = e.Comparison |> Option.map (fun c -> c.ReferenceTG)
+        let apps = detail.Fields |> Array.map (fun r -> r.Field.Applicator)
+
+        Html.section [
+            prop.className "panel"
+            prop.children [
+                Html.div [
+                    prop.className "section-head"
+                    prop.children [
+                        Html.div [
+                            Html.h2 (
+                                if m.Saved then
+                                    "Measurement evaluation"
+                                else
+                                    "Review calculated results"
+                            )
+                            Html.p (f.MachineName + " / " + f.BeamLabel + " / " + f.Acquisition.MeasurementDate)
+                        ]
+                        button "Export profiles" false false (fun () -> exportProfiles f)
+                    ]
+                ]
+                Html.div [
+                    prop.className "tabs"
+                    prop.children [
+                        for item in detail.Fields do
+                            Html.button [
+                                prop.className (if item.Field.Id = f.Id then "selected" else "")
+                                prop.onClick (fun _ -> dispatch (FieldSelected item.Field.Id))
+                                prop.text item.Field.Applicator.Name
+                            ]
+                    ]
+                ]
+                if f.Format.LegacyReasons.Length > 0 then
+                    Html.div [
+                        prop.className "warning"
+                        prop.text (
+                            "LEGACY / NON-STANDARD ACQUISITION — "
+                            + String.concat "; " f.Format.LegacyReasons
+                            + ". Screening/comparison only."
+                        )
+                    ]
+                if not f.DoseCalibrated then
+                    Html.div [
+                        prop.className "warning"
+                        prop.text "Uncalibrated relative netOD only. Dose-based criteria are not assessed."
+                    ]
+                Html.p [
+                    prop.className "muted"
+                    prop.text (
+                        sprintf
+                            "Protocol: %s · depth %.1f mm · anode–cathode: %s · center: %.3f %s"
+                            f.Acquisition.ProtocolId
+                            f.Acquisition.DepthMm
+                            f.Acquisition.AnodeCathodeAxis
+                            f.CenterResponse
+                            (if f.DoseCalibrated then "Gy" else "netOD")
+                    )
+                ]
+                Html.div [
+                    prop.className "evaluation-grid"
+                    prop.children [
+                        Html.div [
+                            filmView
+                                detail.Draft
+                                apps
+                                detail.Draft.Selections
+                                [| e |]
+                                f.Applicator.Id
+                                false
+                                false
+                                dispatch
+                            Html.p [
+                                prop.className "muted"
+                                prop.text
+                                    "Green: nominal diameter · dashed green: central 80% · pink: 50% diameter ellipse · amber: threshold-fitted circle · cyan: LR/TG axes"
+                            ]
+                        ]
+                        Html.div [
+                            profileChart "LR profile" f.Applicator.DiameterMm f.LR.Profile referenceLR
+                            profileChart "TG profile" f.Applicator.DiameterMm f.TG.Profile referenceTG
+                            Html.p [
+                                prop.className "muted"
+                                prop.text
+                                    "Teal: current measurement · amber dashed: approved reference · green shaded: nominal central 80%."
+                            ]
+                        ]
+                    ]
+                ]
+                Html.p [
+                    prop.className "muted"
+                    prop.text (
+                        sprintf
+                            "Shared reference: %s · red mean %.2f"
+                            f.Acquisition.ReferenceSource
+                            f.Acquisition.UnexposedRed
+                    )
+                ]
+                resultTable e
+                match e.Comparison with
+                | Some c -> Html.p ("Effective baseline: " + c.ReferenceDate)
+                | None -> Html.p e.ComparisonNote
+                match e.Baseline with
+                | Some b ->
+                    Html.p [
+                        prop.className "baseline"
+                        prop.text ("Baseline approved by " + b.ApprovedBy + " on " + b.ApprovedUtc)
+                    ]
+                | None when m.Saved && f.Acquisition.AnodeCathodeAxis <> "Unknown" ->
+                    Html.div [
+                        prop.className "baseline"
+                        prop.children [
+                            Html.h3 (
+                                if f.DoseCalibrated then
+                                    "Designate as baseline"
+                                else
+                                    "Designate screening baseline"
+                            )
+                            Html.p
+                                "Use only after independently reviewing commissioning or re-established reference measurements. Effective from the measurement date."
+                            input "Approver name" "text" m.Approver (ApproverChanged >> dispatch)
+                            button "Approve baseline" true (m.Busy || String.IsNullOrWhiteSpace m.Approver) (fun () ->
+                                dispatch ApproveBaseline)
+                        ]
+                    ]
+                | None -> Html.none
+            ]
+        ]

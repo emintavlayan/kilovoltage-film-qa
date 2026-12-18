@@ -1,0 +1,25 @@
+name: Build and test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: src/Client/package-lock.json
+      - run: dotnet tool restore
+      - run: dotnet test Application.sln
+      - run: npm ci
+        working-directory: src/Client
+      - run: dotnet fable -o output -s --run npx vite build
+        working-directory: src/Client

@@ -8,11 +8,9 @@
   <ItemGroup>
     <Compile Include="Helpers.fs" />
     <Compile Include="Build.fs" />
-    <None Include="paket.dependencies" />
-    <None Include="paket.references" />
   </ItemGroup>
-  <Target Name="DotNetToolRestore" BeforeTargets="PaketRestore">
-    <Exec Command="dotnet tool restore" />
-  </Target>
-  <Import Project=".paket\Paket.Restore.targets" />
+  <ItemGroup>
+    <PackageReference Include="Fake.Core.Target" Version="5.23.1" />
+    <PackageReference Include="Fake.IO.FileSystem" Version="5.23.1" />
+  </ItemGroup>
 </Project>

@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <TargetFramework>net8.0</TargetFramework>
@@ -8,7 +8,13 @@
         <None Include="postcss.config.js" />
         <None Include="tailwind.config.js" />
         <None Include="index.html" />
-        <None Include="paket.references" />
+        <Compile Include="ClientState.fs" />
+        <Compile Include="ViewComponents.fs" />
+        <Compile Include="EvaluationView.fs" />
+        <Compile Include="ImportView.fs" />
+        <Compile Include="MachineView.fs" />
+        <Compile Include="HistoryView.fs" />
+        <Compile Include="MethodsView.fs" />
         <Compile Include="Index.fs" />
         <Compile Include="App.fs" />
         <None Include="vite.config.mts" />
@@ -16,5 +22,7 @@
     <ItemGroup>
         <ProjectReference Include="..\Shared\Shared.fsproj" />
     </ItemGroup>
-    <Import Project="..\..\.paket\Paket.Restore.targets" />
+  <ItemGroup>
+    <PackageReference Include="SAFE.Client" Version="5.1.2" />
+  </ItemGroup>
 </Project>

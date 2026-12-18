@@ -1,39 +1,27 @@
 module Client.Tests
 
-open Fable.Mocha
+open Xunit
 
-open Index
-open Shared
-open SAFE
+/// Checks optional dose calibration parsing.
+[<Fact>]
+let ``Blank calibration means screening`` () =
+    match ClientState.calibration "" with
+    | Ok points -> Assert.Empty points
+    | Error e -> failwith e
 
-let client =
-    testList "Client" [
-        testCase "Added todo"
-        <| fun _ ->
-            let newTodo = Todo.create "new todo"
-            let model, _ = init ()
-            let model, _ = update (SaveTodo(Finished [ newTodo ])) model
+/// Checks multiple calibration point rows.
+[<Fact>]
+let ``Calibration rows parse into dose and optical density`` () =
+    match ClientState.calibration "0, 0\n0.1, 1\n0.2, 2" with
+    | Ok points ->
+        Assert.Equal(3, points.Length)
+        Assert.Equal(0.1, points[1].NetOd)
+        Assert.Equal(1.0, points[1].DoseGy)
+    | Error e -> failwith e
 
-            Expect.equal
-                (model.Todos |> RemoteData.map _.Length |> RemoteData.defaultValue 0)
-                1
-                "There should be 1 todo"
-
-            Expect.equal
-                (model.Todos
-                 |> RemoteData.map List.head
-                 |> RemoteData.defaultValue (Todo.create ""))
-                newTodo
-                "Todo should equal new todo"
-    ]
-
-let all =
-    testList "All" [
-        #if FABLE_COMPILER // This preprocessor directive makes editor happy
-        Shared.Tests.shared
-#endif
-                client
-    ]
-
-[<EntryPoint>]
-let main _ = Mocha.runTests all
+/// Rejects invalid calibration values before API calls.
+[<Fact>]
+let ``Malformed calibration is rejected`` () =
+    match ClientState.calibration "0, x" with
+    | Error _ -> ()
+    | Ok _ -> failwith "Invalid calibration accepted"

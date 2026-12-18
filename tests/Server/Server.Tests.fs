@@ -588,3 +588,138 @@ let ``Separate historical films use one shared unirradiated region`` () =
             Assert.True(store.ReferenceBytes(draft.Id).Value = referenceBytes)
 
         Assert.Equal(2, store.Fields().Length))
+
+/// Builds a legacy scan with a darker irradiation, broad halo, tilted film border, and marker ink.
+let private legacyField () =
+    let w, h = 264, 246
+    let sx, sy = 25.4 / 96.0, 25.4 / 104.0
+    let cx, cy = 144.0, 116.0
+
+    let data =
+        Array.init (w * h) (fun i ->
+            let x, y = float (i % w), float (i / w)
+            let r = sqrt (((x - cx) * sx) ** 2.0 + ((y - cy) * sy) ** 2.0)
+
+            let insideFilm =
+                x > 14.0 + 0.04 * y && x < 251.0 + 0.04 * y && y > 15.0 && y < 224.0
+
+            let marker = x > 25.0 && x < 34.0 && y > 26.0 && y < 38.0
+            let steep = 0.20 / (1.0 + exp ((r - 20.0) / 0.42))
+            let halo = 0.055 / (1.0 + exp ((r - 25.0) / 0.9))
+
+            let red =
+                if not insideFilm then 250.0
+                elif marker then 15.0
+                else 110.0 / (10.0 ** (steep + halo))
+
+            uint16 (round red) * 257us)
+
+    {
+        synthetic () with
+            Width = w
+            Height = h
+            MmPerPixelX = sx
+            MmPerPixelY = sy
+            Red = data
+            Format = {
+                (synthetic ()).Format with
+                    BitsPerChannel = 8
+                    EffectiveDpiX = 96.0
+                    EffectiveDpiY = 104.0
+            }
+    }
+
+/// Verifies an off-centre click fits the physical edge rather than a larger low-threshold halo.
+[<Fact>]
+let ``Seeded circle fit recovers legacy field from an approximate click`` () =
+    let image = legacyField ()
+
+    for x, y in [ 144.0, 116.0; 158.0, 105.0; 127.0, 131.0 ] do
+        let circle = CircleRefinement.refine image 40.0 x y |> unwrap
+        Assert.InRange(abs (circle.X - 144.0) * image.MmPerPixelX, 0.0, 0.7)
+        Assert.InRange(abs (circle.Y - 116.0) * image.MmPerPixelY, 0.0, 0.7)
+        Assert.InRange(circle.DiameterMm, 38.5, 41.5)
+        Assert.InRange(circle.Circularity, 0.7, 1.0)
+
+/// Rejects a flat unirradiated image and an approximate click away from a real field.
+[<Fact>]
+let ``Refinement does not invent a nominal circle on featureless film`` () =
+    let image = legacyField ()
+
+    let blank = {
+        image with
+            Red = Array.create image.Red.Length 25000us
+    }
+
+    match CircleRefinement.refine blank 40.0 144.0 116.0 with
+    | Error _ -> ()
+    | Ok _ -> failwith "Flat film received a fitted circle."
+
+    match CircleRefinement.refine image 40.0 25.0 25.0 with
+    | Error _ -> ()
+    | Ok _ -> failwith "A scanner corner received a fitted circle."
+
+/// Checks that global automatic detection uses the same refined edge rather than a low netOD threshold.
+[<Fact>]
+let ``Automatic legacy field detection rejects the halo diameter`` () =
+    let image = legacyField ()
+
+    let app = {
+        Id = "40"
+        Name = "40 mm"
+        DiameterMm = 40.0
+    }
+
+    let candidates =
+        Detection.refinedCandidates
+            image
+            {
+                acquisition with
+                    UnexposedRed = 110.0 * 257.0
+            }
+            [| app |]
+
+    let fitted = Assert.Single candidates
+    Assert.InRange(abs (fitted.X - 144.0) * image.MmPerPixelX, 0.0, 0.7)
+    Assert.InRange(fitted.DiameterMm, 38.5, 41.5)
+
+/// Ensures fitting a pending TIFF returns a measured centre without approving or changing the scan.
+[<Fact>]
+let ``Click to refine workflow uses the original pending film`` () =
+    withDirectory (fun dir ->
+        let store = Repository.Store(Path.Combine(dir, "qa.sqlite"))
+        MachineConfiguration.seed store (Path.Combine(AppContext.BaseDirectory, "machines.json"))
+        let machine = Assert.Single(store.Machines())
+        let beam = machine.Beams[0]
+        let app = beam.Applicators |> Array.find (fun a -> a.DiameterMm = 20.0)
+        let path = Path.Combine(dir, "legacy.tif")
+        writeTiff path (synthetic ())
+
+        let draft =
+            Workflow.importFilm store {
+                FileName = "50kV_2cm016.tif"
+                Base64 = Convert.ToBase64String(File.ReadAllBytes path)
+                Acquisition = {
+                    acquisition with
+                        MachineId = machine.Id
+                        BeamId = beam.Id
+                        UnexposedRed = 0.0
+                }
+            }
+            |> unwrap
+
+        let candidate =
+            Workflow.refineCenter store {
+                DraftId = draft.Id
+                ApplicatorId = app.Id
+                X = 260.0
+                Y = 260.0
+            }
+            |> unwrap
+
+        Assert.InRange(candidate.X, 236.0, 244.0)
+        Assert.InRange(candidate.Y, 276.0, 284.0)
+        Assert.Empty(store.Fields())
+        let retained, _, approved = store.GetDraft(draft.Id).Value
+        Assert.False approved
+        Assert.Equal<FieldSelection array>(draft.Selections, retained.Selections))

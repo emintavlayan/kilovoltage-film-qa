@@ -197,6 +197,14 @@ type ReferenceUpload = {
     Base64: string
 }
 
+/// Represents an approximate click to start a local automatic circle fit.
+type RefineRequest = {
+    DraftId: string
+    ApplicatorId: string
+    X: float
+    Y: float
+}
+
 /// Represents reviewed selections before committing a scan.
 type ReviewRequest = {
     DraftId: string
@@ -228,6 +236,7 @@ type IQaApi = {
     importFilm: ImportRequest -> Async<Result<Draft, string>>
     uploadReference: ReferenceUpload -> Async<Result<Draft, string>>
     setReference: ReferenceRequest -> Async<Result<Draft, string>>
+    refineCenter: RefineRequest -> Async<Result<Candidate, string>>
     review: ReviewRequest -> Async<Result<ScanDetail, string>>
     save: ReviewRequest -> Async<Result<ScanDetail, string>>
     discard: string -> Async<Result<unit, string>>

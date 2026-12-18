@@ -42,6 +42,7 @@ let qaApi _ : IQaApi = {
     importFilm = fun request -> safely (fun () -> Workflow.importFilm store request)
     uploadReference = fun request -> safely (fun () -> Workflow.uploadReference store request)
     setReference = fun request -> safely (fun () -> Workflow.setReference store request)
+    refineCenter = fun request -> safely (fun () -> Workflow.refineCenter store request)
     review = fun request -> safely (fun () -> Workflow.review store request)
     save = fun request -> safely (fun () -> Workflow.save store request)
     discard =

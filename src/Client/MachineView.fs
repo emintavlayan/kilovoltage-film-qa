@@ -11,6 +11,9 @@ let machineView m dispatch =
     let c = m.Catalog
     let change next = dispatch (CatalogChanged next)
 
+    let field target label kind value change =
+        validatedInput label kind value (feedback target m) change
+
     Html.section [
         prop.className "panel"
         prop.children [
@@ -41,17 +44,16 @@ let machineView m dispatch =
                 prop.className "form-grid"
                 prop.children [
                     if c.MachineId = "" then
-                        input "Machine name / ID" "text" c.Name (fun v -> change { c with Name = v })
-                    input "Energy (kVp)" "number" c.Kvp (fun v -> change { c with Kvp = v })
-                    input "Filter / beam quality identifier" "text" c.Filter (fun v -> change { c with Filter = v })
-                    input "Circular applicator diameters (mm)" "text" c.Diameters (fun v ->
+                        field CatalogName "Machine name / ID" "text" c.Name (fun v -> change { c with Name = v })
+                    field CatalogEnergy "Energy (kVp)" "number" c.Kvp (fun v -> change { c with Kvp = v })
+                    field CatalogFilter "Filter / beam quality identifier" "text" c.Filter (fun v ->
+                        change { c with Filter = v })
+                    field CatalogDiameters "Circular applicator diameters (mm)" "text" c.Diameters (fun v ->
                         change { c with Diameters = v })
                 ]
             ]
-            button
-                "Register commissioned configuration"
-                true
-                (m.Busy || c.Filter = "" || c.Kvp = "" || (c.MachineId = "" && c.Name = ""))
-                (fun () -> dispatch Register)
+            actionButton "Register commissioned configuration" true m.Busy (feedback CatalogRegister m) (fun () ->
+                dispatch Register)
+            validationSlot (feedback CatalogRegister m)
         ]
     ]

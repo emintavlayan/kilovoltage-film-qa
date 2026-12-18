@@ -117,7 +117,10 @@ let historyView m dispatch =
                                             )
                                             Html.td [
                                                 prop.children [
-                                                    button "Open" false m.Busy (fun () ->
+                                                    let message =
+                                                        if m.ActiveField = f.Id then feedback HistoryOpen m else ""
+
+                                                    actionButton "Open" false m.Busy message (fun () ->
                                                         dispatch (OpenScan(f.ScanId, f.Id)))
                                                 ]
                                             ]
@@ -126,6 +129,7 @@ let historyView m dispatch =
                             ]
                         ]
                     ]
+                validationSlot (feedback HistoryOpen m)
             ]
         ]
         if m.Saved then

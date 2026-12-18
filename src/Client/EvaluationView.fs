@@ -90,19 +90,10 @@ let evaluationView m dispatch (detail: ScanDetail) =
                     prop.className "evaluation-grid"
                     prop.children [
                         Html.div [
-                            filmView
-                                detail.Draft
-                                apps
-                                detail.Draft.Selections
-                                [| e |]
-                                f.Applicator.Id
-                                false
-                                false
-                                dispatch
+                            filmView detail.Draft apps detail.Draft.Selections f.Applicator.Id false false "" dispatch
                             Html.p [
                                 prop.className "muted"
-                                prop.text
-                                    "Green: nominal diameter · dashed green: central 80% · pink: 50% diameter ellipse · amber: threshold-fitted circle · cyan: LR/TG axes"
+                                prop.text "Green: nominal diameter · dashed: central 80% · cyan: LR/TG axes"
                             ]
                         ]
                         Html.div [
@@ -147,9 +138,13 @@ let evaluationView m dispatch (detail: ScanDetail) =
                             )
                             Html.p
                                 "Use only after independently reviewing commissioning or re-established reference measurements. Effective from the measurement date."
-                            input "Approver name" "text" m.Approver (ApproverChanged >> dispatch)
-                            button "Approve baseline" true (m.Busy || String.IsNullOrWhiteSpace m.Approver) (fun () ->
-                                dispatch ApproveBaseline)
+                            validatedInput
+                                "Approver name"
+                                "text"
+                                m.Approver
+                                (feedback BaselineApprover m)
+                                (ApproverChanged >> dispatch)
+                            button "Approve baseline" true m.Busy (fun () -> dispatch ApproveBaseline)
                         ]
                     ]
                 | None -> Html.none

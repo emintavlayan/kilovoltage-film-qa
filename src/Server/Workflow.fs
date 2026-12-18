@@ -178,20 +178,27 @@ let private expectedApplicators fileName (beam: Beam) =
         |> Array.filter (fun a -> abs (a.DiameterMm - diameter) < 0.001)
     | _ -> beam.Applicators
 
-/// Proposes field geometry independently of whether a measured reference is available.
+/// Proposes contrast-edge fitted geometry independently of the unirradiated reference.
 let private detect (image: FilmImage.Image) (beam: Beam) (acq: Acquisition) fileName =
     let apps = expectedApplicators fileName beam
-
-    let candidates =
-        if apps.Length = 0 then
-            [||]
-        elif acq.UnexposedRed > 0.0 then
-            Detection.candidates image acq
-        else
-            Detection.geometricCandidates image acq apps
-
+    let candidates = Detection.refinedCandidates image acq apps
     let selections = Detection.propose apps candidates
     candidates, selections, [||]
+
+/// Fits a selected applicator from an approximate interior click on its retained original TIFF.
+let refineCenter (store: Store) (request: RefineRequest) = result {
+    let! draft, raw, approved = store.GetDraft request.DraftId |> Result.requireSome "Scan draft not found."
+    do! Result.requireTrue "Approved scans cannot be changed." (not approved)
+    let! _, beam = combination store draft.Acquisition
+
+    let! app =
+        beam.Applicators
+        |> Array.tryFind (fun a -> a.Id = request.ApplicatorId)
+        |> Result.requireSome "Select an applicator."
+
+    let! image = decode draft.Acquisition.DpiOverride raw
+    return! CircleRefinement.refine image app.DiameterMm request.X request.Y
+}
 
 /// Imports an original scan and proposes matches; it creates no approved results.
 let importFilm (store: Store) (request: ImportRequest) = result {
@@ -301,7 +308,6 @@ let uploadReference (store: Store) (request: ReferenceUpload) = result {
 let setReference (store: Store) (request: ReferenceRequest) = result {
     let! draft, raw, approved = store.GetDraft request.DraftId |> Result.requireSome "Scan draft not found."
     do! Result.requireTrue "Approved scans cannot be changed." (not approved)
-    let! _, beam = combination store draft.Acquisition
 
     let! referenceRaw =
         if request.Dedicated then
@@ -368,15 +374,10 @@ let setReference (store: Store) (request: ReferenceRequest) = result {
             ReferenceSource = source
     }
 
-    let! measurement = decode draft.Acquisition.DpiOverride raw
-    let candidates, selections, warnings = detect measurement beam acq draft.FileName
-
     let revised = {
         draft with
             Acquisition = acq
-            Candidates = candidates
-            Selections = selections
-            Warnings = warnings
+            Warnings = [||]
     }
 
     do! Result.requireTrue "Draft no longer pending." (store.UpdateDraft revised)

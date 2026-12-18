@@ -46,20 +46,23 @@ let view m dispatch =
                 ]
             ]
             Html.main [
-                if m.Error <> "" then
-                    Html.div [ prop.className "error"; prop.text m.Error ]
-                elif m.Busy && m.Draft.IsNone then
-                    Html.div [ prop.className "loading"; prop.text "Processing…" ]
-                elif m.Notice <> "" && m.Page = History then
-                    Html.div [ prop.className "notice"; prop.text m.Notice ]
-                match m.Page with
-                | Import ->
-                    match m.Draft with
-                    | Some d -> reviewForm m dispatch d
-                    | None -> importForm m dispatch
-                | History -> historyView m dispatch
-                | Machines -> machineView m dispatch
-                | Methods -> methodsView ()
+                if m.Workspace.Machines.Length = 0 && feedback WorkspaceLoad m <> "" then
+                    Html.section [
+                        prop.className "panel"
+                        prop.children [
+                            Html.h2 "Workspace"
+                            Html.p [ prop.className "validation-text"; prop.text (feedback WorkspaceLoad m) ]
+                        ]
+                    ]
+                else
+                    match m.Page with
+                    | Import ->
+                        match m.Draft with
+                        | Some d -> reviewForm m dispatch d
+                        | None -> importForm m dispatch
+                    | History -> historyView m dispatch
+                    | Machines -> machineView m dispatch
+                    | Methods -> methodsView ()
             ]
         ]
     ]

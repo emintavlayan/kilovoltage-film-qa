@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="FilmImage.fs" />
+    <Compile Include="CircleRefinement.fs" />
     <Compile Include="Detection.fs" />
     <Compile Include="Analysis.fs" />
     <Compile Include="Repository.fs" />

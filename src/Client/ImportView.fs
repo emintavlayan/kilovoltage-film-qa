@@ -10,6 +10,14 @@ open ViewComponents
 let importForm m dispatch =
     let f = m.Form
     let change next = dispatch (FormChanged next)
+    let err target = feedback target m
+
+    let field target label kind value change =
+        validatedInput label kind value (err target) change
+
+    let choice target label value options change =
+        validatedSelect label value options (err target) change
+
     let machines = m.Workspace.Machines |> Array.map (fun a -> a.Id, a.Name)
 
     let beamOptions =
@@ -34,7 +42,7 @@ let importForm m dispatch =
                 Html.div [
                     prop.className "form-grid"
                     prop.children [
-                        select "Machine" f.MachineId machines (fun id ->
+                        choice ImportMachine "Machine" f.MachineId machines (fun id ->
                             let next =
                                 beams m id
                                 |> Array.tryHead
@@ -43,11 +51,15 @@ let importForm m dispatch =
 
                             change { f with MachineId = id; BeamId = next })
                         if not named then
-                            select "Energy / filter" f.BeamId beamOptions (fun id -> change { f with BeamId = id })
-                        input "Measurement date" "date" f.Date (fun v -> change { f with Date = v })
-                        input "Operator" "text" f.Operator (fun v -> change { f with Operator = v })
-                        input "Acquisition protocol ID" "text" f.Protocol (fun v -> change { f with Protocol = v })
-                        input "Depth (mm)" "number" f.Depth (fun v -> change { f with Depth = v })
+                            choice ImportBeam "Energy / filter" f.BeamId beamOptions (fun id ->
+                                change { f with BeamId = id })
+                        field ImportDate "Measurement date" "date" f.Date (fun v -> change { f with Date = v })
+                        field ImportOperator "Operator" "text" f.Operator (fun v -> change { f with Operator = v })
+                        field ImportProtocol "Acquisition protocol ID" "text" f.Protocol (fun v ->
+                            change { f with Protocol = v })
+                        field ImportDepth "Depth (mm)" "number" f.Depth (fun v -> change { f with Depth = v })
+                        field ImportDpi "Known DPI override" "number" f.DpiOverride (fun v ->
+                            change { f with DpiOverride = v })
                         select
                             "Anode–cathode direction"
                             f.Orientation
@@ -66,6 +78,8 @@ let importForm m dispatch =
                             prop.type' "file"
                             prop.accept ".tif,.tiff,image/tiff"
                             prop.multiple true
+                            prop.className (invalidClass (err ImportFiles))
+                            prop.custom ("aria-invalid", err ImportFiles <> "")
                             prop.disabled m.Busy
                             prop.onChange (fun (e: Browser.Types.Event) ->
                                 let files = selectedFiles e |> Array.map (fun file -> file, fileName file)
@@ -78,6 +92,7 @@ let importForm m dispatch =
                             prop.text
                                 "Select one scan per energy, or multiple named historical TIFFs (e.g. 50kV_2cm016.tif and empty017.tif)."
                         ]
+                        validationSlot (err ImportFiles)
                     ]
                 ]
 
@@ -89,6 +104,8 @@ let importForm m dispatch =
                             prop.type' "file"
                             prop.custom ("webkitdirectory", "")
                             prop.multiple true
+                            prop.className (invalidClass (err ImportFiles))
+                            prop.custom ("aria-invalid", err ImportFiles <> "")
                             prop.disabled m.Busy
                             prop.onChange (fun (e: Browser.Types.Event) ->
                                 let files = selectedFiles e |> Array.map (fun file -> file, fileName file)
@@ -130,17 +147,27 @@ let importForm m dispatch =
                     ]
 
                 Html.details [
-                    Html.summary "Scan and calibration options"
+                    Html.summary [
+                        prop.className (
+                            if
+                                [ ImportReference; ImportThreshold; ImportCalibrationId; ImportCalibration ]
+                                |> List.exists (fun target -> err target <> "")
+                            then
+                                "summary-invalid"
+                            else
+                                ""
+                        )
+                        prop.text "Scan and calibration options"
+                    ]
                     Html.div [
                         prop.className "form-grid"
                         prop.children [
-                            input "Unexposed red mean (optional)" "number" f.Reference (fun v ->
+                            field ImportReference "Unexposed red mean (optional)" "number" f.Reference (fun v ->
                                 change { f with Reference = v })
-                            input "Known DPI override" "number" f.DpiOverride (fun v ->
-                                change { f with DpiOverride = v })
-                            input "Detection threshold (netOD)" "number" f.Threshold (fun v ->
+                            field ImportThreshold "Detection threshold (netOD)" "number" f.Threshold (fun v ->
                                 change { f with Threshold = v })
-                            input "Calibration ID" "text" f.CalibrationId (fun v -> change { f with CalibrationId = v })
+                            field ImportCalibrationId "Calibration ID" "text" f.CalibrationId (fun v ->
+                                change { f with CalibrationId = v })
                         ]
                     ]
                     Html.label [
@@ -149,9 +176,12 @@ let importForm m dispatch =
                             Html.span "Dose calibration · netOD, Gy (one pair per line)"
                             Html.textarea [
                                 prop.value f.CalibrationText
+                                prop.className (invalidClass (err ImportCalibration))
+                                prop.custom ("aria-invalid", err ImportCalibration <> "")
                                 prop.placeholder "0, 0\n0.1, …"
                                 prop.onChange (fun v -> change { f with CalibrationText = v })
                             ]
+                            validationSlot (err ImportCalibration)
                         ]
                     ]
                     Html.label [
@@ -172,7 +202,7 @@ let importForm m dispatch =
                              else
                                  "Open TIFF")
                             true
-                            (m.Busy || m.File.IsNone || machines.Length = 0)
+                            (m.Busy || machines.Length = 0)
                             (fun () -> dispatch Upload)
                         if m.File.IsSome then
                             if m.BatchDone > 0 && m.PendingFiles.Length > 0 then
@@ -185,7 +215,7 @@ let importForm m dispatch =
     ]
 
 /// Shows the blank film for selecting a common reference point.
-let referenceFilmView (draft: Draft) busy dispatch =
+let referenceFilmView (draft: Draft) busy message dispatch =
     match draft.ReferenceFilm with
     | None -> Html.none
     | Some reference ->
@@ -206,20 +236,20 @@ let referenceFilmView (draft: Draft) busy dispatch =
             prop.children [
                 Html.p ("Click unexposed film on " + reference.FileName)
                 Html.div [
-                    prop.className "film interactive"
+                    prop.className ("film interactive" + invalidClass message)
+                    prop.custom ("aria-invalid", message <> "")
                     prop.dangerouslySetInnerHTML markup
                     prop.onClick (fun e ->
                         if not busy then
                             let xy = clickPoint e reference.Width reference.Height
                             dispatch (SetReference(true, xy[0], xy[1])))
                 ]
+                validationSlot message
             ]
         ]
 
-/// Shows field selection as a compact applicator strip and a single active editor.
-let private fieldEditor m dispatch (draft: Draft) (apps: Applicator array) =
-    let active = apps |> Array.tryFind (fun a -> a.Id = m.ActiveApplicator)
-
+/// Shows one stable applicator selector and the current automatically fitted centre.
+let private fieldEditor m dispatch (apps: Applicator array) =
     let selection =
         m.Selections |> Array.tryFind (fun s -> s.ApplicatorId = m.ActiveApplicator)
 
@@ -243,45 +273,24 @@ let private fieldEditor m dispatch (draft: Draft) (apps: Applicator array) =
                     ]
             ]
         ]
-        match active with
-        | None -> Html.none
-        | Some a ->
-            Html.div [
-                prop.className "compact-center"
-                prop.children [
-                    if draft.Candidates.Length > 0 then
-                        select
-                            "Detected center"
-                            ""
-                            (Array.append
-                                [| "", "Choose a detected field" |]
-                                (draft.Candidates
-                                 |> Array.mapi (fun i c -> string i, sprintf "%d · %.1f mm" (i + 1) c.DiameterMm)))
-                            (fun v ->
-                                match Int32.TryParse v with
-                                | true, i when i >= 0 && i < draft.Candidates.Length ->
-                                    let c = draft.Candidates[i]
-
-                                    dispatch (
-                                        Assign {
-                                            ApplicatorId = a.Id
-                                            X = c.X
-                                            Y = c.Y
-                                        }
-                                    )
-                                | _ -> ())
-                    match selection with
-                    | Some s ->
-                        Html.div [
-                            prop.className "center-coordinates"
-                            prop.children [
-                                Html.span (sprintf "Center %.1f, %.1f px" s.X s.Y)
-                                button "Clear center" false m.Busy (fun () -> dispatch (Remove a.Id))
-                            ]
-                        ]
-                    | None -> Html.span [ prop.className "muted"; prop.text "Click the field center on the image." ]
+        Html.div [
+            prop.className "compact-center fitted-center"
+            prop.children [
+                Html.span [
+                    prop.className "muted"
+                    prop.text (
+                        if m.Busy && m.Operation = CenterFit then
+                            "Fitting circular edge…"
+                        else
+                            match selection with
+                            | Some s -> sprintf "Fitted center: %.1f, %.1f px" s.X s.Y
+                            | None -> "No center assigned"
+                    )
                 ]
+                button "Clear center" false (m.Busy || selection.IsNone) (fun () ->
+                    dispatch (Remove m.ActiveApplicator))
             ]
+        ]
     ]
 
 /// Renders the review workspace with the profiles alongside the selected film.
@@ -296,8 +305,17 @@ let reviewForm m dispatch (draft: Draft) =
         m.Review
         |> Option.bind (fun r -> r.Fields |> Array.tryFind (fun e -> e.Field.Applicator.Id = m.ActiveApplicator))
 
-    let reviewFields =
-        activeResult |> Option.map (fun e -> [| e |]) |> Option.defaultValue [||]
+    let err target = feedback target m
+
+    let filmError =
+        if m.ReferenceMode && not m.ReferenceErrorDedicated then
+            err ReferenceRoi
+        elif not m.ReferenceMode then
+            err CenterFit
+        else
+            ""
+
+    let referenceError = if m.ReferenceErrorDedicated then err ReferenceRoi else ""
 
     let header =
         match beam with
@@ -344,11 +362,11 @@ let reviewForm m dispatch (draft: Draft) =
                 prop.className "review-grid"
                 prop.children [
                     Html.div [
-                        fieldEditor m dispatch draft apps
+                        fieldEditor m dispatch apps
                         Html.div [
                             prop.className "actions film-tools"
                             prop.children [
-                                button "Field center" (not m.ReferenceMode) m.Busy (fun () ->
+                                button "Find center" (not m.ReferenceMode) m.Busy (fun () ->
                                     dispatch (ReferenceMode false))
                                 button "Reference ROI" m.ReferenceMode m.Busy (fun () -> dispatch (ReferenceMode true))
                             ]
@@ -357,19 +375,25 @@ let reviewForm m dispatch (draft: Draft) =
                             draft
                             apps
                             m.Selections
-                            reviewFields
                             m.ActiveApplicator
                             (not m.Busy)
                             m.ReferenceMode
+                            filmError
                             dispatch
-                        Html.p [
-                            prop.className "muted"
-                            prop.text (
-                                if m.ReferenceMode then
-                                    "Click homogeneous unirradiated film, not the scanner background."
-                                else
-                                    "Click to place the center of the selected applicator."
-                            )
+                        Html.div [
+                            prop.className "film-feedback"
+                            prop.children [
+                                validationSlot (if filmError <> "" then filmError else "")
+                                Html.div [
+                                    prop.className "film-hint"
+                                    prop.text (
+                                        if m.ReferenceMode then
+                                            "Click homogeneous unirradiated film."
+                                        else
+                                            "Click approximately inside the field center to refit."
+                                    )
+                                ]
+                            ]
                         ]
                         Html.div [
                             prop.className "reference-status"
@@ -407,8 +431,6 @@ let reviewForm m dispatch (draft: Draft) =
                                 | None -> Html.none
                             ]
                         ]
-                        for warning in draft.Warnings do
-                            Html.p [ prop.className "inline-error"; prop.text warning ]
                         Html.label [
                             prop.className "control"
                             prop.children [
@@ -416,6 +438,8 @@ let reviewForm m dispatch (draft: Draft) =
                                 Html.input [
                                     prop.type' "file"
                                     prop.accept ".tif,.tiff,image/tiff"
+                                    prop.className (invalidClass (err ReferenceFile))
+                                    prop.custom ("aria-invalid", err ReferenceFile <> "")
                                     prop.disabled m.Busy
                                     prop.onChange (fun (e: Browser.Types.Event) ->
                                         let file = firstFile e
@@ -423,37 +447,45 @@ let reviewForm m dispatch (draft: Draft) =
                                         if not (isNull file) then
                                             dispatch (UploadReference(file, fileName file)))
                                 ]
+                                validationSlot (err ReferenceFile)
                             ]
                         ]
                         if draft.Acquisition.UnexposedRed = 0.0 || m.ReferenceMode then
-                            referenceFilmView draft m.Busy dispatch
+                            referenceFilmView draft m.Busy referenceError dispatch
                         else
                             match draft.ReferenceFilm with
                             | Some _ ->
                                 Html.details [
                                     Html.summary "Show reference TIFF"
-                                    referenceFilmView draft m.Busy dispatch
+                                    referenceFilmView draft m.Busy referenceError dispatch
                                 ]
                             | None -> Html.none
                     ]
                     Html.div [
-                        match activeResult with
-                        | Some e ->
-                            let f = e.Field
-
-                            Html.div [
-                                prop.className "section-head"
-                                prop.children [
-                                    Html.h3 (
-                                        f.Applicator.Name
-                                        + (if f.DoseCalibrated then
+                        Html.div [
+                            prop.className "section-head profile-header"
+                            prop.children [
+                                Html.h3 (
+                                    match activeResult with
+                                    | Some e ->
+                                        e.Field.Applicator.Name
+                                        + (if e.Field.DoseCalibrated then
                                                " · Relative dose"
                                            else
                                                " · Relative netOD")
-                                    )
-                                    button "Export profiles" false false (fun () -> exportProfiles f)
-                                ]
+                                    | None ->
+                                        apps
+                                        |> Array.tryFind (fun a -> a.Id = m.ActiveApplicator)
+                                        |> Option.map (fun a -> a.Name + " · Profiles")
+                                        |> Option.defaultValue "Profiles"
+                                )
+                                button "Export profiles" false activeResult.IsNone (fun () ->
+                                    activeResult |> Option.iter (fun e -> exportProfiles e.Field))
                             ]
+                        ]
+                        match activeResult with
+                        | Some e ->
+                            let f = e.Field
 
                             profileChart
                                 "LR · horizontal"
@@ -467,43 +499,47 @@ let reviewForm m dispatch (draft: Draft) =
                                 f.TG.Profile
                                 (e.Comparison |> Option.map (fun c -> c.ReferenceTG))
                         | None ->
-                            Html.div [
-                                prop.className "profile-empty"
-                                prop.children [
-                                    Html.h3 "Profiles"
-                                    Html.p (
-                                        if m.Busy then
-                                            "Calculating…"
-                                        elif draft.Acquisition.UnexposedRed = 0.0 then
-                                            "Select the unirradiated reference."
-                                        else
-                                            "Select a field center."
-                                    )
-                                ]
-                            ]
+                            let message =
+                                if m.Busy then
+                                    "Calculating…"
+                                elif draft.Acquisition.UnexposedRed = 0.0 then
+                                    "Select the unirradiated reference."
+                                else
+                                    "Fit the field center."
+
+                            emptyProfileChart "LR · horizontal" message
+                            emptyProfileChart "TG · vertical" message
                         Html.div [
                             prop.className "actions"
                             prop.children [
-                                button
+                                actionButton
                                     "Calculate profiles"
                                     false
                                     (m.Busy || m.Selections.Length = 0 || draft.Acquisition.UnexposedRed = 0.0)
+                                    (err Profiles)
                                     (fun () -> dispatch ReviewFields)
-                                button
+                                actionButton
                                     (if m.PendingFiles.Length > 0 then
                                          "Save & next TIFF"
                                      else
                                          "Save measurement")
                                     true
                                     (m.Busy || m.Review.IsNone)
+                                    (err SaveMeasurement)
                                     (fun () -> dispatch Save)
-                                button
+                                actionButton
                                     (if m.PendingFiles.Length > 0 then "Skip TIFF" else "Discard")
                                     false
                                     m.Busy
+                                    (err DiscardMeasurement)
                                     (fun () -> dispatch Discard)
                             ]
                         ]
+                        validationSlot (
+                            [ err Profiles; err SaveMeasurement; err DiscardMeasurement ]
+                            |> List.tryFind ((<>) "")
+                            |> Option.defaultValue ""
+                        )
                     ]
                 ]
             ]

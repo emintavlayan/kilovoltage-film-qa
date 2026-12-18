@@ -5,7 +5,37 @@ open Shared
 open Feliz
 open ClientState
 
-/// Creates a labeled text input.
+/// Reserves two lines for a field's validation text even when the value is valid.
+let validationSlot (message: string) =
+    Html.div [
+        prop.className "validation-slot"
+        prop.custom ("aria-live", "polite")
+        prop.title message
+        prop.text message
+    ]
+
+/// Marks a control invalid while retaining its normal dimensions.
+let invalidClass (message: string) =
+    if message = "" then "" else " is-invalid"
+
+/// Creates a labeled input with non-shifting validation underneath it.
+let validatedInput (label: string) (kind: string) (value: string) (message: string) (change: string -> unit) =
+    Html.label [
+        prop.className "control validated-control"
+        prop.children [
+            Html.span label
+            Html.input [
+                prop.type' kind
+                prop.value value
+                prop.onChange change
+                prop.className (invalidClass message)
+                prop.custom ("aria-invalid", message <> "")
+            ]
+            validationSlot message
+        ]
+    ]
+
+/// Creates a labeled text input without an editable validation requirement.
 let input (label: string) (kind: string) (value: string) (change: string -> unit) =
     Html.label [
         prop.className "control"
@@ -15,7 +45,33 @@ let input (label: string) (kind: string) (value: string) (change: string -> unit
         ]
     ]
 
-/// Creates a labeled select control.
+/// Creates a select with non-shifting validation underneath it.
+let validatedSelect
+    (label: string)
+    (value: string)
+    (options: (string * string) array)
+    (message: string)
+    (change: string -> unit)
+    =
+    Html.label [
+        prop.className "control validated-control"
+        prop.children [
+            Html.span label
+            Html.select [
+                prop.value value
+                prop.onChange change
+                prop.className (invalidClass message)
+                prop.custom ("aria-invalid", message <> "")
+                prop.children [
+                    for id, name in options do
+                        Html.option [ prop.value id; prop.text name ]
+                ]
+            ]
+            validationSlot message
+        ]
+    ]
+
+/// Creates a labeled select for nonvalidated filtering controls.
 let select (label: string) (value: string) (options: (string * string) array) (change: string -> unit) =
     Html.label [
         prop.className "control"
@@ -32,14 +88,20 @@ let select (label: string) (value: string) (options: (string * string) array) (c
         ]
     ]
 
-/// Creates an action button with disabled state.
-let button (label: string) primary disabled action =
+/// Creates an action button with an optional invalid outline.
+let actionButton (label: string) primary disabled (message: string) action =
     Html.button [
-        prop.className (if primary then "primary" else "secondary")
+        prop.className ((if primary then "primary" else "secondary") + invalidClass message)
         prop.disabled disabled
+        prop.custom ("aria-invalid", message <> "")
+        prop.title message
         prop.onClick (fun _ -> action ())
         prop.text label
     ]
+
+/// Creates a standard action button with disabled state.
+let button label primary disabled action =
+    actionButton label primary disabled "" action
 
 /// Renders a checkbox with explicit label.
 let checkbox (label: string) (value: bool) (change: bool -> unit) =
@@ -121,72 +183,57 @@ let exportProfiles (field: FieldResult) =
         ($"kvqa-{field.Id}-profiles.csv")
         (String.concat "\n" (Array.append [| "axis,position_mm,normalized_percent" |] lines))
 
-/// Renders the untouched RGB preview, candidate centers, nominal field and measured ellipse.
+/// Renders the selected nominal applicator, central 80% region and the two profile axes.
 let filmView
     (draft: Draft)
     (apps: Applicator array)
     (selections: FieldSelection array)
-    (fields: Evaluation array)
     active
     editable
     referenceMode
+    message
     dispatch
     =
+    /// Draws a physical circular field in the original possibly anisotropic pixel grid.
     let ellipse x y rx ry color dashed =
         let dash = if dashed then "stroke-dasharray='8 6'" else ""
         $"<ellipse cx='{svgNum x}' cy='{svgNum y}' rx='{svgNum rx}' ry='{svgNum ry}' stroke='{color}' stroke-width='2' vector-effect='non-scaling-stroke' fill='none' {dash}/>"
 
+    /// Draws the horizontal and vertical profile axes.
     let lines x y rx ry =
         $"<path d='M {svgNum (x - rx)} {svgNum y} H {svgNum (x + rx)} M {svgNum x} {svgNum (y - ry)} V {svgNum (y + ry)}' stroke='#4fd1ff' stroke-width='1.5' vector-effect='non-scaling-stroke' fill='none'/>"
 
     let overlays =
         [|
-            if (editable || fields.Length > 0) && not referenceMode then
-                for c in draft.Candidates do
-                    yield
-                        ellipse
-                            c.X
-                            c.Y
-                            (c.DiameterMm / 2.0 / draft.MmPerPixelX)
-                            (c.DiameterMm / 2.0 / draft.MmPerPixelY)
-                            "#f4b443"
-                            true
             match draft.Acquisition.ReferenceRegion with
-            | Some(x, y) when draft.Acquisition.ReferenceSource = "Unexposed region in measurement TIFF" ->
+            | Some(x, y) when
+                referenceMode
+                && draft.Acquisition.ReferenceSource = "Unexposed region in measurement TIFF"
+                ->
                 let rx, ry = 1.0 / draft.MmPerPixelX, 1.0 / draft.MmPerPixelY
 
                 yield
                     $"<rect x='{svgNum (x - rx)}' y='{svgNum (y - ry)}' width='{svgNum (2.0 * rx)}' height='{svgNum (2.0 * ry)}' stroke='#f5ff7e' stroke-width='2' vector-effect='non-scaling-stroke' fill='none'/>"
             | _ -> ()
-            for selection in selections do
-                match apps |> Array.tryFind (fun a -> a.Id = selection.ApplicatorId) with
-                | None -> ()
-                | Some a ->
-                    let rx, ry =
-                        a.DiameterMm / 2.0 / draft.MmPerPixelX, a.DiameterMm / 2.0 / draft.MmPerPixelY
+            if not referenceMode then
+                for selection in selections do
+                    match apps |> Array.tryFind (fun a -> a.Id = selection.ApplicatorId) with
+                    | None -> ()
+                    | Some a ->
+                        let rx, ry =
+                            a.DiameterMm / 2.0 / draft.MmPerPixelX, a.DiameterMm / 2.0 / draft.MmPerPixelY
 
-                    let color =
+                        let color =
+                            if active = selection.ApplicatorId then
+                                "#36f1bf"
+                            else
+                                "#e1fbff"
+
+                        yield ellipse selection.X selection.Y rx ry color false
+
                         if active = selection.ApplicatorId then
-                            "#36f1bf"
-                        else
-                            "#e1fbff"
-
-                    yield ellipse selection.X selection.Y rx ry color false
-
-                    if active = selection.ApplicatorId && not referenceMode then
-                        yield ellipse selection.X selection.Y (0.8 * rx) (0.8 * ry) color true
-                        yield lines selection.X selection.Y rx ry
-            for e in fields do
-                let f = e.Field
-
-                yield
-                    ellipse
-                        f.CenterX
-                        f.CenterY
-                        (f.LR.DiameterMm / 2.0 / draft.MmPerPixelX)
-                        (f.TG.DiameterMm / 2.0 / draft.MmPerPixelY)
-                        "#ff79b0"
-                        false
+                            yield ellipse selection.X selection.Y (0.8 * rx) (0.8 * ry) color true
+                            yield lines selection.X selection.Y rx ry
         |]
         |> String.concat ""
 
@@ -194,7 +241,8 @@ let filmView
         $"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {draft.Width} {draft.Height}'><image href='{draft.Preview}' width='{draft.Width}' height='{draft.Height}'/>{overlays}</svg>"
 
     Html.div [
-        prop.className (if editable then "film interactive" else "film")
+        prop.className ((if editable then "film interactive" else "film") + invalidClass message)
+        prop.custom ("aria-invalid", message <> "")
         prop.dangerouslySetInnerHTML markup
         if editable then
             prop.onClick (fun e ->
@@ -203,13 +251,7 @@ let filmView
                 if referenceMode then
                     dispatch (SetReference(false, xy[0], xy[1]))
                 elif active <> "" then
-                    dispatch (
-                        Assign {
-                            ApplicatorId = active
-                            X = xy[0]
-                            Y = xy[1]
-                        }
-                    ))
+                    dispatch (RefineCenter(active, xy[0], xy[1])))
     ]
 
 /// Draws a central profile with threshold guides, region shading and optional baseline.
@@ -256,7 +298,20 @@ let profileChart (label: string) nominal (profile: ProfilePoint array) (referenc
 
     Html.div [
         prop.className "chart"
-        prop.children [ Html.h3 label; Html.div [ prop.dangerouslySetInnerHTML markup ] ]
+        prop.children [
+            Html.h3 label
+            Html.div [ prop.className "profile-plot"; prop.dangerouslySetInnerHTML markup ]
+        ]
+    ]
+
+/// Reserves the exact profile chart area while a calculation is unavailable or running.
+let emptyProfileChart (label: string) (message: string) =
+    Html.div [
+        prop.className "chart"
+        prop.children [
+            Html.h3 label
+            Html.div [ prop.className "profile-plot empty-plot"; prop.text message ]
+        ]
     ]
 
 /// Returns a provisional result status without presenting screening as clinical compliance.

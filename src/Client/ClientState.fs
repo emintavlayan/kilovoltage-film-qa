@@ -39,12 +39,41 @@ type CatalogForm = {
     Diameters: string
 }
 
+/// Identifies the control that owns validation or an operation failure.
+type FeedbackTarget =
+    | WorkspaceLoad
+    | ImportMachine
+    | ImportBeam
+    | ImportDate
+    | ImportOperator
+    | ImportProtocol
+    | ImportDepth
+    | ImportReference
+    | ImportDpi
+    | ImportThreshold
+    | ImportCalibrationId
+    | ImportCalibration
+    | ImportFiles
+    | CatalogName
+    | CatalogEnergy
+    | CatalogFilter
+    | CatalogDiameters
+    | CatalogRegister
+    | CenterFit
+    | ReferenceRoi
+    | ReferenceFile
+    | Profiles
+    | SaveMeasurement
+    | DiscardMeasurement
+    | HistoryOpen
+    | BaselineApprover
+
 type Model = {
     Page: Page
     Workspace: Workspace
     Busy: bool
-    Error: string
-    Notice: string
+    Errors: Map<FeedbackTarget, string>
+    Operation: FeedbackTarget
     Form: ImportForm
     Catalog: CatalogForm
     File: obj option
@@ -59,6 +88,7 @@ type Model = {
     Selections: FieldSelection array
     ActiveApplicator: string
     ReferenceMode: bool
+    ReferenceErrorDedicated: bool
     Review: ScanDetail option
     Saved: bool
     HistoryMachine: string
@@ -85,7 +115,8 @@ type Msg =
     | SetReference of bool * float * float
     | UploadReference of obj * string
     | ReferenceUploaded of (obj * string) * Result<Draft, string>
-    | Assign of FieldSelection
+    | RefineCenter of string * float * float
+    | CenterRefined of string * Result<Candidate, string>
     | Remove of string
     | ReviewFields
     | Reviewed of Result<ScanDetail, string>
@@ -235,8 +266,8 @@ let init () =
         Page = Import
         Workspace = { Machines = [||]; History = [||] }
         Busy = true
-        Error = ""
-        Notice = ""
+        Errors = Map.empty
+        Operation = WorkspaceLoad
         Form = {
             MachineId = ""
             BeamId = ""
@@ -272,6 +303,7 @@ let init () =
         Selections = [||]
         ActiveApplicator = ""
         ReferenceMode = false
+        ReferenceErrorDedicated = false
         Review = None
         Saved = false
 
@@ -283,17 +315,151 @@ let init () =
     },
     call api.load () Loaded
 
-/// Starts an operation and clears obsolete feedback.
-let working m = {
-    m with
-        Busy = true
-        Error = ""
-        Notice = ""
-}
+/// Retrieves the feedback displayed directly below a control.
+let feedback target (m: Model) =
+    m.Errors |> Map.tryFind target |> Option.defaultValue ""
+
+/// Records a failure on its owning control instead of shifting the page.
+let failureAt target m message =
+    {
+        m with
+            Busy = false
+            Errors = Map.add target message m.Errors
+    },
+    Cmd.none
 
 /// Records an operation failure without discarding reviewed inputs.
-let failure m e =
-    { m with Busy = false; Error = e }, Cmd.none
+let failure m message = failureAt m.Operation m message
+
+/// Starts an operation and clears only its obsolete feedback.
+let working target m = {
+    m with
+        Busy = true
+        Operation = target
+        Errors = Map.remove target m.Errors
+}
+
+/// Tests a numeric input against the same finite bounds as the server.
+let private between low high value =
+    let n = number value
+    not (Double.IsNaN n) && n >= low && n <= high
+
+/// Validates editable acquisition fields independently, without a network request.
+let validateImport currentDate (form: ImportForm) =
+    [
+        if String.IsNullOrWhiteSpace form.Date || form.Date > currentDate then
+            ImportDate, "Enter a measurement date, not in the future."
+        if String.IsNullOrWhiteSpace form.Operator then
+            ImportOperator, "Enter the operator."
+        if String.IsNullOrWhiteSpace form.Protocol then
+            ImportProtocol, "Enter the acquisition protocol."
+        if not (between 0.0 100.0 form.Depth) then
+            ImportDepth, "Enter a depth from 0 to 100 mm."
+        if
+            not (String.IsNullOrWhiteSpace form.Reference)
+            && not (number form.Reference >= 0.0 && number form.Reference < 65535.0)
+        then
+            ImportReference, "Enter a value between 0 and 65535 (exclusive upper limit)."
+        if
+            not (String.IsNullOrWhiteSpace form.DpiOverride)
+            && not (between 10.0 2400.0 form.DpiOverride)
+        then
+            ImportDpi, "Enter DPI between 10 and 2400."
+        if not (number form.Threshold > 0.0 && number form.Threshold <= 3.0) then
+            ImportThreshold, "Enter a positive threshold up to 3."
+        match calibration form.CalibrationText with
+        | Error _ -> ImportCalibration, "Enter two numeric columns: netOD and Gy."
+        | Ok points when points.Length > 0 ->
+            if
+                points.Length < 2
+                || points[0].NetOd <> 0.0
+                || points[0].DoseGy <> 0.0
+                || (points
+                    |> Array.pairwise
+                    |> Array.exists (fun (a, b) -> b.NetOd <= a.NetOd || b.DoseGy <= a.DoseGy))
+            then
+                ImportCalibration, "Start at 0,0; both columns must increase."
+
+            if String.IsNullOrWhiteSpace form.CalibrationId then
+                ImportCalibrationId, "Enter the calibration ID."
+        | Ok _ -> ()
+    ]
+    |> Map.ofList
+
+/// Validates the catalog fields without creating a machine.
+let validateCatalog (form: CatalogForm) =
+    let diameters =
+        form.Diameters.Split([| ','; ';'; ' ' |], StringSplitOptions.RemoveEmptyEntries)
+        |> Array.map number
+
+    [
+        if form.MachineId = "" && String.IsNullOrWhiteSpace form.Name then
+            CatalogName, "Enter the machine name."
+        match Int32.TryParse form.Kvp with
+        | true, kvp when kvp >= 10 && kvp <= 300 -> ()
+        | _ -> CatalogEnergy, "Enter a whole number from 10 to 300 kVp."
+        if String.IsNullOrWhiteSpace form.Filter then
+            CatalogFilter, "Enter the filter."
+        if
+            diameters.Length = 0
+            || diameters.Length > 20
+            || diameters.Length <> (Array.distinct diameters).Length
+            || (diameters |> Array.exists (fun d -> Double.IsNaN d || d < 10.0 || d > 200.0))
+        then
+            CatalogDiameters, "Enter unique diameters from 10 to 200 mm."
+    ]
+    |> Map.ofList
+
+/// Refreshes only edited fields and previously invalid fields, not untouched required inputs.
+let private editErrors keys (validation: Map<FeedbackTarget, string>) errors =
+    keys
+    |> List.fold
+        (fun state key ->
+            match Map.tryFind key validation with
+            | Some message -> Map.add key message state
+            | None -> Map.remove key state)
+        errors
+
+/// Returns validation targets for changed acquisition inputs.
+let private importEdits (oldForm: ImportForm) (newForm: ImportForm) = [
+    if oldForm.MachineId <> newForm.MachineId then
+        yield ImportMachine
+        yield ImportBeam
+        yield ImportFiles
+    if oldForm.BeamId <> newForm.BeamId then
+        yield ImportBeam
+    if oldForm.Date <> newForm.Date then
+        yield ImportDate
+    if oldForm.Operator <> newForm.Operator then
+        yield ImportOperator
+    if oldForm.Protocol <> newForm.Protocol then
+        yield ImportProtocol
+    if oldForm.Depth <> newForm.Depth then
+        yield ImportDepth
+    if oldForm.Reference <> newForm.Reference then
+        yield ImportReference
+    if oldForm.DpiOverride <> newForm.DpiOverride then
+        yield ImportDpi
+    if oldForm.Threshold <> newForm.Threshold then
+        yield ImportThreshold
+    if oldForm.CalibrationId <> newForm.CalibrationId then
+        yield ImportCalibrationId
+    if oldForm.CalibrationText <> newForm.CalibrationText then
+        yield ImportCalibration
+        yield ImportCalibrationId
+]
+
+/// Returns validation targets for changed machine configuration inputs.
+let private catalogEdits (oldForm: CatalogForm) (newForm: CatalogForm) = [
+    if oldForm.MachineId <> newForm.MachineId || oldForm.Name <> newForm.Name then
+        CatalogName
+    if oldForm.Kvp <> newForm.Kvp then
+        CatalogEnergy
+    if oldForm.Filter <> newForm.Filter then
+        CatalogFilter
+    if oldForm.Diameters <> newForm.Diameters then
+        CatalogDiameters
+]
 
 /// Chooses the appropriate default acquisition machine and beam.
 let defaultForm (workspace: Workspace) (form: ImportForm) =
@@ -376,8 +542,7 @@ let nextFile (m: Model) =
                 Selections = [||]
                 ManualCenters = false
                 Busy = false
-                Error = ""
-                Notice = ""
+                Errors = Map.empty
                 Saved = false
                 ReferenceMode = false
                 Page = Import
@@ -408,8 +573,7 @@ let update msg m =
             {
                 m with
                     Page = page
-                    Error = ""
-                    Notice = ""
+                    Errors = Map.empty
                     Review = None
                     Saved = false
 
@@ -427,9 +591,28 @@ let update msg m =
                 Busy = false
         },
         Cmd.none
-    | Loaded(Error e) -> failure m e
-    | FormChanged form -> { m with Form = form }, Cmd.none
-    | CatalogChanged catalog -> { m with Catalog = catalog }, Cmd.none
+    | Loaded(Error e) -> failureAt WorkspaceLoad m e
+    | FormChanged form ->
+        let errors =
+            editErrors (importEdits m.Form form) (validateImport (today ()) form) m.Errors
+
+        { m with Form = form; Errors = errors }, Cmd.none
+    | CatalogChanged catalog ->
+        let errors =
+            editErrors (catalogEdits m.Catalog catalog) (validateCatalog catalog) m.Errors
+
+        {
+            m with
+                Catalog = catalog
+                Errors = Map.remove CatalogRegister errors
+        },
+        Cmd.none
+    | Register when not (Map.isEmpty (validateCatalog m.Catalog)) ->
+        {
+            m with
+                Errors = validateCatalog m.Catalog
+        },
+        Cmd.none
     | Register ->
         let c = m.Catalog
 
@@ -455,11 +638,17 @@ let update msg m =
             }
 
             if c.MachineId = "" then
-                working m, call api.registerMachine request Registered
+                working CatalogRegister m, call api.registerMachine request Registered
             else
-                working m, call api.addBeam (c.MachineId, request) Registered
-        | _ -> failure m "Enter a whole-number kVp and comma-separated diameters."
-    | Registered(Error e) -> failure m e
+                working CatalogRegister m, call api.addBeam (c.MachineId, request) Registered
+        | _ -> failureAt CatalogEnergy m "Enter a whole-number kVp and comma-separated diameters."
+    | Registered(Error e) ->
+        if e.Contains("Machine name") then
+            failureAt CatalogName m e
+        elif e.Contains("energy/filter") then
+            failureAt CatalogEnergy m e
+        else
+            failureAt CatalogRegister m e
     | Registered(Ok machine) ->
         let machines =
             Array.append (m.Workspace.Machines |> Array.filter (fun a -> a.Id <> machine.Id)) [| machine |]
@@ -473,7 +662,7 @@ let update msg m =
                         BeamId = machine.Beams[machine.Beams.Length - 1].Id
                 }
                 Busy = false
-                Notice = "Configuration registered."
+                Errors = Map.empty
                 Catalog = {
                     m.Catalog with
                         MachineId = machine.Id
@@ -492,8 +681,8 @@ let update msg m =
             |> Array.sortBy (fun (_, name) -> HistoricalNaming.tryMeasurement name |> Option.defaultValue (0, 0.0))
 
         match measurements |> Array.tryHead with
-        | None -> failure m "Select at least one measurement TIFF."
-        | Some _ when blanks.Length > 1 -> failure m "Select only one unirradiated TIFF for the import."
+        | None -> failureAt ImportFiles m "Select at least one measurement TIFF."
+        | Some _ when blanks.Length > 1 -> failureAt ImportFiles m "Select only one unirradiated TIFF for the import."
         | Some(file, name) ->
             {
                 m with
@@ -505,8 +694,7 @@ let update msg m =
                     BlankFile = Array.tryHead blanks
                     BlankRegion = None
                     ManualCenters = false
-                    Error = ""
-                    Notice = ""
+                    Errors = Map.remove ImportFiles m.Errors
             },
             Cmd.none
     | SkipFile when m.Draft.IsNone && not m.Busy -> nextFile m
@@ -521,48 +709,79 @@ let update msg m =
                 BatchDone = 0
                 BlankFile = None
                 BlankRegion = None
-                Error = ""
-                Notice = ""
+                Errors = Map.empty
         },
         call api.load () Loaded
     | Upload ->
-        match m.File, acquisition m.Form with
-        | None, _ -> failure m "Select a TIFF file."
-        | _, Error e -> failure m e
-        | Some file, Ok acq ->
-            let names = Array.append [| m.FileName |] (m.PendingFiles |> Array.map snd)
+        let errors = validateImport (today ()) m.Form
 
-            let invalid =
-                if m.BatchTotal > 1 then
-                    names
-                    |> Array.tryPick (fun name ->
-                        match historicalIdentity m.Workspace acq.MachineId name with
-                        | Ok _ -> None
-                        | Error e -> Some e)
-                else
-                    None
+        let errors =
+            if m.File.IsNone then
+                Map.add ImportFiles "Select a measurement TIFF." errors
+            else
+                errors
 
-            match invalid, acquisitionForFile m acq m.FileName with
-            | Some e, _
-            | _, Error e -> failure m e
-            | None, Ok acq ->
-                let upload () = async {
-                    let! bytes = readFile file |> Async.AwaitPromise
+        let errors =
+            if m.Form.MachineId = "" then
+                Map.add ImportMachine "Select a machine." errors
+            else
+                errors
 
-                    let! imported =
-                        api.importFilm {
-                            FileName = m.FileName
-                            Base64 = bytes
-                            Acquisition = acq
-                        }
+        let named = HistoricalNaming.tryMeasurement m.FileName |> Option.isSome
 
-                    match imported with
-                    | Error e -> return Error e
-                    | Ok draft -> return! attachBlank m draft
-                }
+        let errors =
+            if not named && m.Form.BeamId = "" then
+                Map.add ImportBeam "Select an energy and filter." errors
+            else
+                errors
 
-                working m, call upload () Imported
-    | Imported(Error e) -> failure m e
+        if not (Map.isEmpty errors) then
+            { m with Errors = errors }, Cmd.none
+        else
+            match m.File, acquisition m.Form with
+            | None, _ -> failureAt ImportFiles m "Select a TIFF file."
+            | _, Error e -> failureAt ImportFiles m e
+            | Some file, Ok acq ->
+                let names = Array.append [| m.FileName |] (m.PendingFiles |> Array.map snd)
+
+                let invalid =
+                    if m.BatchTotal > 1 then
+                        names
+                        |> Array.tryPick (fun name ->
+                            match historicalIdentity m.Workspace acq.MachineId name with
+                            | Ok _ -> None
+                            | Error e -> Some e)
+                    else
+                        None
+
+                match invalid, acquisitionForFile m acq m.FileName with
+                | Some e, _
+                | _, Error e -> failureAt ImportFiles m e
+                | None, Ok acq ->
+                    let upload () = async {
+                        let! bytes = readFile file |> Async.AwaitPromise
+
+                        let! imported =
+                            api.importFilm {
+                                FileName = m.FileName
+                                Base64 = bytes
+                                Acquisition = acq
+                            }
+
+                        match imported with
+                        | Error e -> return Error e
+                        | Ok draft -> return! attachBlank m draft
+                    }
+
+                    working ImportFiles m, call upload () Imported
+    | Imported(Error e) ->
+        let target =
+            if m.Operation = ImportFiles && e.Contains("DPI") then
+                ImportDpi
+            else
+                m.Operation
+
+        failureAt target m e
     | Imported(Ok draft) ->
         let sameDraft = m.Draft |> Option.exists (fun d -> d.Id = draft.Id)
 
@@ -608,8 +827,16 @@ let update msg m =
                 Saved = false
                 BlankRegion = region
                 ManualCenters = sameDraft && m.ManualCenters
-                Error = ""
-                Notice = ""
+                Errors =
+                    let existing =
+                        if sameDraft then
+                            m.Errors |> Map.remove ReferenceRoi |> Map.remove ReferenceFile
+                        else
+                            Map.empty
+
+                    match Array.tryHead draft.Warnings with
+                    | Some warning -> Map.add ReferenceFile warning existing
+                    | None -> existing
         }
         |> autoReview
     | SelectApplicator id ->
@@ -617,20 +844,24 @@ let update msg m =
             m with
                 ActiveApplicator = id
                 ReferenceMode = false
+                Errors = Map.remove CenterFit m.Errors
         },
         Cmd.none
     | ReferenceMode enabled ->
         {
             m with
                 ReferenceMode = enabled
-
+                Errors = Map.remove ReferenceRoi (Map.remove CenterFit m.Errors)
         },
         Cmd.none
     | SetReference _ when m.Busy -> m, Cmd.none
     | SetReference(dedicated, x, y) ->
         match m.Draft with
         | Some d ->
-            working m,
+            {
+                working ReferenceRoi m with
+                    ReferenceErrorDedicated = dedicated
+            },
             call
                 api.setReference
                 {
@@ -656,7 +887,7 @@ let update msg m =
                     }
             }
 
-            working m, call upload () (fun outcome -> ReferenceUploaded((file, name), outcome))
+            working ReferenceFile m, call upload () (fun outcome -> ReferenceUploaded((file, name), outcome))
     | ReferenceUploaded(_, Error e) -> failure m e
     | ReferenceUploaded(file, Ok draft) ->
         {
@@ -666,8 +897,36 @@ let update msg m =
                 Busy = false
         },
         Cmd.ofMsg (Imported(Ok draft))
-    | Assign _ when m.Busy -> m, Cmd.none
-    | Assign selection ->
+    | RefineCenter _ when m.Busy -> m, Cmd.none
+    | RefineCenter(id, x, y) ->
+        match m.Draft with
+        | None -> failureAt CenterFit m "Open a measurement TIFF."
+        | Some draft ->
+            let revised = {
+                working CenterFit m with
+                    Selections =
+                        if HistoricalNaming.tryMeasurement draft.FileName |> Option.isSome then
+                            [||]
+                        else
+                            m.Selections |> Array.filter (fun s -> s.ApplicatorId <> id)
+                    Review = None
+                    Saved = false
+                    ManualCenters = true
+                    Errors = m.Errors |> Map.remove CenterFit |> Map.remove Profiles
+            }
+
+            revised,
+            call
+                api.refineCenter
+                {
+                    DraftId = draft.Id
+                    ApplicatorId = id
+                    X = x
+                    Y = y
+                }
+                (fun result -> CenterRefined(id, result))
+    | CenterRefined(_, Error e) -> failureAt CenterFit m e
+    | CenterRefined(id, Ok candidate) ->
         let single =
             m.Draft
             |> Option.exists (fun d -> HistoricalNaming.tryMeasurement d.FileName |> Option.isSome)
@@ -677,18 +936,25 @@ let update msg m =
                 (m.Selections
                  |> Array.filter (fun f ->
                      not single
-                     && f.ApplicatorId <> selection.ApplicatorId
-                     && (abs (f.X - selection.X) > 2.0 || abs (f.Y - selection.Y) > 2.0)))
-                [| selection |]
+                     && f.ApplicatorId <> id
+                     && (abs (f.X - candidate.X) > 2.0 || abs (f.Y - candidate.Y) > 2.0)))
+                [|
+                    {
+                        ApplicatorId = id
+                        X = candidate.X
+                        Y = candidate.Y
+                    }
+                |]
 
         {
             m with
                 Selections = selections
+                ActiveApplicator = id
+                Busy = false
                 ManualCenters = true
                 Review = None
-                ActiveApplicator = selection.ApplicatorId
-                Error = ""
                 ReferenceMode = false
+                Errors = Map.remove CenterFit m.Errors
         }
         |> autoReview
     | Remove id ->
@@ -697,14 +963,14 @@ let update msg m =
                 Selections = m.Selections |> Array.filter (fun f -> f.ApplicatorId <> id)
                 ManualCenters = true
                 Review = None
-                Error = ""
-        },
-        Cmd.none
+                Errors = Map.remove CenterFit m.Errors
+        }
+        |> autoReview
     | ReviewFields when m.Busy -> m, Cmd.none
     | ReviewFields ->
         match m.Draft with
         | Some draft ->
-            working m,
+            working Profiles m,
             call
                 api.review
                 {
@@ -727,7 +993,7 @@ let update msg m =
     | Save ->
         match m.Draft, m.Review with
         | Some draft, Some _ ->
-            working m,
+            working SaveMeasurement m,
             call
                 api.save
                 {
@@ -735,7 +1001,7 @@ let update msg m =
                     Selections = m.Selections
                 }
                 SavedScan
-        | _ -> failure m "Review and explicitly approve the assigned centers first."
+        | _ -> failureAt SaveMeasurement m "Calculate the selected fields before saving."
     | SavedScan(Error e) -> failure m e
     | SavedScan(Ok detail) ->
         {
@@ -745,12 +1011,12 @@ let update msg m =
                 Saved = true
                 Page = History
                 ActiveField = detail.Fields[0].Field.Id
-                Notice = "Measurement saved."
+                Errors = Map.empty
         }
         |> nextFile
     | Discard ->
         match m.Draft with
-        | Some d -> working m, call api.discard d.Id Discarded
+        | Some d -> working DiscardMeasurement m, call api.discard d.Id Discarded
         | None -> { m with Review = None }, Cmd.none
     | Discarded(Error e) -> failure m e
     | Discarded(Ok()) ->
@@ -761,7 +1027,7 @@ let update msg m =
                 Review = None
                 Selections = [||]
                 Saved = false
-                Notice = ""
+                Errors = Map.empty
                 ManualCenters = false
         }
         |> nextFile
@@ -775,7 +1041,7 @@ let update msg m =
         Cmd.none
     | OpenScan(scan, field) ->
         {
-            working m with
+            working HistoryOpen m with
                 ActiveField = field
                 Page = History
                 Saved = true
@@ -791,10 +1057,18 @@ let update msg m =
         },
         Cmd.none
     | FieldSelected id -> { m with ActiveField = id }, Cmd.none
-    | ApproverChanged name -> { m with Approver = name }, Cmd.none
+    | ApproverChanged name ->
+        {
+            m with
+                Approver = name
+                Errors = Map.remove BaselineApprover m.Errors
+        },
+        Cmd.none
     | ApproveBaseline ->
-        if m.Saved then
-            working m,
+        if String.IsNullOrWhiteSpace m.Approver then
+            failureAt BaselineApprover m "Enter the approver name."
+        elif m.Saved then
+            working BaselineApprover m,
             call
                 api.approveBaseline
                 {
@@ -803,7 +1077,7 @@ let update msg m =
                 }
                 BaselineApproved
         else
-            failure m "Save measurement before approving a baseline."
+            failureAt BaselineApprover m "Save the measurement first."
     | BaselineApproved(Error e) -> failure m e
     | BaselineApproved(Ok workspace) ->
         let review =
@@ -818,7 +1092,7 @@ let update msg m =
                 Workspace = workspace
                 Review = review
                 Busy = false
-                Notice = "Baseline approved, effective from its measurement date."
+                Errors = Map.empty
                 Approver = ""
         },
         Cmd.none

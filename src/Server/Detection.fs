@@ -184,3 +184,65 @@ let geometricCandidates (image: Image) (acq: Acquisition) (apps: Applicator arra
             []
         |> List.rev
         |> List.toArray
+
+/// Refines coarse seed locations using local contrast edges, never displaying coarse thresholds as measured geometry.
+let refinedCandidates (image: Image) (acq: Acquisition) (apps: Applicator array) =
+    if apps.Length = 0 then
+        [||]
+    else
+        let coarse = geometricCandidates image acq apps
+
+        let fromReference =
+            if acq.UnexposedRed > 0.0 then
+                candidates image acq
+            else
+                [||]
+
+        let seeds = Array.append coarse fromReference
+
+        let fitted = [|
+            for app in apps do
+                let appropriate =
+                    seeds
+                    |> Array.filter (fun seed -> abs (seed.DiameterMm - app.DiameterMm) <= 0.55 * app.DiameterMm)
+                    |> Array.sortBy (fun seed -> abs (seed.DiameterMm - app.DiameterMm) + seed.FitResidualMm)
+                    |> Array.truncate 12
+
+                if apps.Length = 1 then
+                    // Individually scanned films are often approximately centred in the TIFF.
+                    match
+                        CircleRefinement.refine
+                            image
+                            app.DiameterMm
+                            (float image.Width / 2.0)
+                            (float image.Height / 2.0)
+                    with
+                    | Ok c -> yield c
+                    | Error _ -> ()
+
+                for seed in appropriate do
+                    match CircleRefinement.refine image app.DiameterMm seed.X seed.Y with
+                    | Ok c -> yield c
+                    | Error _ -> ()
+        |]
+
+        fitted
+        |> Array.sortBy (fun c ->
+            (apps |> Array.map (fun a -> abs (c.DiameterMm - a.DiameterMm)) |> Array.min)
+            + 2.0 * c.FitResidualMm
+            + 3.0 * (1.0 - c.Circularity))
+        |> Array.fold
+            (fun (selected: Candidate list) candidate ->
+                if
+                    selected
+                    |> List.exists (fun prior ->
+                        let dx = (prior.X - candidate.X) * image.MmPerPixelX
+                        let dy = (prior.Y - candidate.Y) * image.MmPerPixelY
+                        sqrt (dx * dx + dy * dy) < 0.45 * min prior.DiameterMm candidate.DiameterMm)
+                then
+                    selected
+                else
+                    candidate :: selected)
+            []
+        |> List.rev
+        |> List.toArray

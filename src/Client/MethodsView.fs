@@ -53,7 +53,7 @@ let methodsView () =
                 Html.li
                     "Supplementary: flatness = 100(max−min)/(max+min); symmetry = maximum opposed-point difference in percentage points; penumbra = interpolated 20–80% distance."
                 Html.li
-                    "Field detection uses above-threshold connected components, least-squares fitted circles and approximate diameter matching. The pink ellipse uses measured LR/TG diameters; amber circles are detection fits, not dose contours. Physical orientation and centers require review."
+                    "Field detection proposes seed locations and refines a free-radius circle from outward red-channel contrast edges using robust angular consensus. An approximate click starts another local fit. The image displays the nominal diameter, central 80% and profile axes; measured 50% diameters remain numerical results."
             ]
         ]
     ]
